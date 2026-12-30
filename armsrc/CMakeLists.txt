@@ -381,7 +381,8 @@ set(ARMSRC
         cmd.c
 )
 
-set(VERSIONSRC version_pm3.c fpga_version_info.c)
+set(FPGA_VERSION_C "${CMAKE_CURRENT_BINARY_DIR}/fpga_version_info.c")
+set(VERSIONSRC version_pm3.c ${FPGA_VERSION_C})
 
 # Import common settings for arm build, such as common cflags, etc.
 # Do not move this inclusion before the definition of {THUMB,ASM,ARM}SRC
@@ -456,7 +457,6 @@ file(MAKE_DIRECTORY ${OBJDIR})
 get_filename_component(OBJDIR_NAME ${OBJDIR} NAME)
 
 # ---------------- Output files ----------------
-get_filename_component(FPGA_VERSION_C ${CMAKE_CURRENT_LIST_DIR}/fpga_version_info.c ABSOLUTE)
 get_filename_component(FPGA_BIT_Z ${OBJDIR}/fpga_all.bit.z ABSOLUTE)
 get_filename_component(FPGA_BIT_Z_NAME ${FPGA_BIT_Z} NAME)
 get_filename_component(FPGA_ALL_O ${OBJDIR}/fpga_all.o ABSOLUTE)
@@ -476,6 +476,42 @@ get_filename_component(OUTPUT_FINAL_HEX ${OBJDIR}/fullimage.hex ABSOLUTE)
 get_filename_component(OUTPUT_FINAL_BIN ${OBJDIR}/fullimage.bin ABSOLUTE)
 
 # ---------------- 1. Create fpga_version_info.c ----------------
+if (FPGA_ON_DEMAND)
+    if (STANDALONE)
+        string(TOLOWER "${STANDALONE}" mode)
+        # DANKARMULTI includes other standalone sources, including their declarations.
+        file(GLOB mode_files "${DIR_STANDALONE}/*.c" "${DIR_STANDALONE}/*.h")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${mode_files})
+        list(TRANSFORM INC_DIRS PREPEND "-I" OUTPUT_VARIABLE includes)
+        execute_process(COMMAND ${CMAKE_C_COMPILER} ${CROSS_CFLAGS} ${includes} -mthumb -E -dM "Standalone/${mode}.c"
+                        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+                        OUTPUT_VARIABLE macros COMMAND_ERROR_IS_FATAL ANY)
+        string(REGEX MATCHALL "#define FPGA_EMBED_IN_FLASH_[A-Za-z0-9_]+" required "${macros}")
+        if (NOT required)
+            message(FATAL_ERROR "No FPGA image declared by ${STANDALONE}")
+        endif ()
+        list(TRANSFORM required REPLACE "^#define FPGA_EMBED_IN_FLASH_" "")
+        list(TRANSFORM required TOLOWER)
+        list(APPEND FPGA_KEEP_ROLES ${required})
+    endif ()
+    foreach (role IN LISTS FPGA_KEEP_ROLES)
+        if (NOT role IN_LIST FPGA_ROLES)
+            message(FATAL_ERROR "Unavailable FPGA image: ${role}")
+        endif ()
+    endforeach ()
+    if (PLATFORM STREQUAL "PM3ICOPYX" AND FPGA_KEEP_ROLES)
+        set(FPGA_KEEP_ROLES hf)
+    endif ()
+    foreach (role IN LISTS FPGA_ROLES)
+        if (NOT role IN_LIST FPGA_KEEP_ROLES)
+            list(REMOVE_ITEM FPGA_BITSTREAMS "../fpga/${FPGA_PREFIX}_${role}.bit")
+        endif ()
+    endforeach ()
+endif ()
+
+# Removing a file from DEPENDS alone does not invalidate an existing pack.
+set(FPGA_IMAGE_LIST "${CMAKE_CURRENT_BINARY_DIR}/fpga_images.txt")
+file(CONFIGURE OUTPUT "${FPGA_IMAGE_LIST}" CONTENT "@FPGA_BITSTREAMS@\n")
 set(FPGA_BITSTREAMS_ABSOLUTE_PATH) # Convert all .bit files from relative to absolute path
 foreach (bitFile ${FPGA_BITSTREAMS})
     get_filename_component(bitFileAbPath ${bitFile} ABSOLUTE) # get absolute path
@@ -485,7 +521,7 @@ add_custom_command(
         OUTPUT ${FPGA_VERSION_C}
         # COMMAND ${CMAKE_COMMAND} -E echo "[=] GEN(1) fpga_version_info.c"
         COMMAND ${FPGA_COMPRESS_EXE} -v ${FPGA_BITSTREAMS_ABSOLUTE_PATH} ${FPGA_VERSION_C}
-        DEPENDS ${FPGA_BITSTREAMS_ABSOLUTE_PATH}
+        DEPENDS ${FPGA_BITSTREAMS_ABSOLUTE_PATH} ${FPGA_IMAGE_LIST} ${CMAKE_CURRENT_LIST_DIR}/../common_arm/Hal.cmake
         DEPENDS ${FPGA_COMPRESS_EXE} # Before this step run, we need to build 'fpga_compress' executable
         COMMAND_EXPAND_LISTS
         COMMENT "Call the 'fpga_compress' to generate 'fpga_version_info.c' for armsrc"
@@ -498,7 +534,7 @@ add_custom_command(
         OUTPUT ${FPGA_BIT_Z}
         # COMMAND ${CMAKE_COMMAND} -E echo "[=] GEN(2) fpga_all.bit.z"
         COMMAND ${FPGA_COMPRESS_EXE} ${FPGA_BITSTREAMS_ABSOLUTE_PATH} ${FPGA_BIT_Z}
-        DEPENDS ${FPGA_BITSTREAMS_ABSOLUTE_PATH}
+        DEPENDS ${FPGA_BITSTREAMS_ABSOLUTE_PATH} ${FPGA_IMAGE_LIST} ${CMAKE_CURRENT_LIST_DIR}/../common_arm/Hal.cmake
         DEPENDS ${FPGA_COMPRESS_EXE} # Ensure host tool is built before running it.
         COMMAND_EXPAND_LISTS
         COMMENT "Call the 'fpga_compress' to compress fpga bit files, output 'fpga_all.bit.z'"

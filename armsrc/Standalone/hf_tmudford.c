@@ -30,6 +30,8 @@
 #include "iso15693.h"
 #include "iso15.h"
 
+#define FPGA_EMBED_IN_FLASH_HF_15
+
 #define STATE_READ 0
 #define STATE_EMUL 1
 

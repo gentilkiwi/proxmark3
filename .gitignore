@@ -57,9 +57,11 @@ client/deps/**
 !client/deps/openjpeg/LICENSE
 !client/deps/openjpeg/README.pm3
 client/build/
+fpga_pm3_data.h
 client/android/build/
 CMakeCache.txt
 *.cmake
+!client/FPGA.cmake
 !client/deps/openjpeg.cmake
 .cache
 

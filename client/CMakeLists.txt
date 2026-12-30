@@ -981,6 +981,8 @@ add_executable(proxmark3
         ${TARGET_SOURCES}
         ${ADDITIONAL_SRC}
 )
+include(${PM3_ROOT}/client/FPGA.cmake)
+target_link_libraries(proxmark3 PRIVATE pm3_fpga_images)
 
 if (PM3_INFOPLIST)
     target_link_options(proxmark3 PRIVATE "LINKER:-sectcreate,__TEXT,__info_plist,${PM3_INFOPLIST}")

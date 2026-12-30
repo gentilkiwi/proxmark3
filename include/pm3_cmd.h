@@ -25,8 +25,9 @@
 // Use it e.g. when using slow links such as BT
 #define USART_SLOW_LINK
 
+#define PM3_CMD_DATA_SIZE_AT91 624
 #if defined(ON_DEVICE) && !defined(PM5)
-#define PM3_CMD_DATA_SIZE 624
+#define PM3_CMD_DATA_SIZE PM3_CMD_DATA_SIZE_AT91
 #else
 #define PM3_CMD_DATA_SIZE 4064   // PM5 firmware and the client
 #endif
@@ -374,6 +375,9 @@ typedef struct {
 
     // Appended in version 13.
     bool compiled_with_cep : 1;     // PM5 built with CEP (Flipper Zero, Type-C extended port; on by default, SKIP_CEP=1 to disable)
+
+    // Spare bit in the flags byte. No layout or version change.
+    bool fpga_on_demand : 1;
 
     // Appended in version 14.
     // Xilinx part the firmware was built for, e.g. "3s100evq100", NUL terminated.
@@ -769,6 +773,40 @@ typedef struct {
     uint32_t file_length;
 } PACKED fpga_config_start_t;
 PM3_STATIC_ASSERT(sizeof(fpga_config_start_t) == 5, fpga_config_start_t);
+
+// Xilinx volatile configuration. The PM5 five-byte START stays separate.
+#define FPGA_PM3_VERSION 2
+#define FPGA_PM3_DONE 0x01
+#define FPGA_PM3_VOLATILE 0x02
+#define FPGA_PM3_ON_DEMAND 0x04
+#define FPGA_PM3_REQUESTED 0x08
+
+// Each reply echoes the request, followed by the bytes at this offset.
+typedef struct {
+    uint8_t version;
+    uint8_t target;
+    uint16_t transfer;
+    uint32_t offset;
+} PACKED fpga_pm3_request_t;
+PM3_STATIC_ASSERT(sizeof(fpga_pm3_request_t) == 8, fpga_pm3_request_t);
+#define FPGA_PM3_BLOCK_SIZE (PM3_CMD_DATA_SIZE_AT91 - sizeof(fpga_pm3_request_t))
+
+typedef struct {
+    uint8_t version;
+    uint8_t target;
+    uint32_t file_length;
+} PACKED fpga_pm3_start_t;
+PM3_STATIC_ASSERT(sizeof(fpga_pm3_start_t) == 6, fpga_pm3_start_t);
+
+typedef struct {
+    uint8_t version;
+    uint8_t active;
+    uint8_t available;  // bit n = embedded FPGA_config n
+    uint8_t flags;
+    uint8_t pending;
+    uint32_t received;
+} PACKED fpga_pm3_status_t;
+PM3_STATIC_ASSERT(sizeof(fpga_pm3_status_t) == 9, fpga_pm3_status_t);
 
 // For CMD_ANT_CONTROL_READ (PM5)
 typedef struct {
@@ -2042,6 +2080,10 @@ typedef struct {
 
 // For fpga set pwm output for driver voltage adjust
 #define CMD_PM5_FPGA_SET_PWR_PWM_LOW_COUNT                                0x0504
+#define CMD_FPGA_BITSTREAM_STATUS                                        0x0505
+#define CMD_FPGA_BITSTREAM_CONFIG_ABORT                                  0x0506
+#define CMD_FPGA_BITSTREAM_RESTORE                                       0x0507
+#define CMD_FPGA_BITSTREAM_REQUEST                                       0x0508
 
 // For mifare commands
 #define CMD_HF_MIFARE_EML_MEMCLR 0x0601

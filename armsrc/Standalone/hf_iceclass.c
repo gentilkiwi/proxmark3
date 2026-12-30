@@ -38,6 +38,7 @@
 #include "pm3_cmd.h"
 #include "protocols.h"
 
+#define FPGA_EMBED_IN_FLASH_HF_15
 
 #define ICE_STATE_NONE        0
 #define ICE_STATE_FULLSIM     1

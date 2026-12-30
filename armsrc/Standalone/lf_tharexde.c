@@ -29,6 +29,8 @@
 #include "spiffs.h"
 #include "../em4x50.h"
 
+#define FPGA_EMBED_IN_FLASH_LF
+
 /*
  * `lf_tharexde` simulates EM4x50 dumps uploaded to flash, reads words
  * transmitted by EM4x50 tags in standard read mode and stores them in

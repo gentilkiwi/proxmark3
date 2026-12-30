@@ -35,7 +35,7 @@ static void usage(void) {
     fprintf(stdout, "          Combine n FPGA bitstream files and compress them into one.\n\n");
     fprintf(stdout, "       fpga_compress -s <infile> <outfile>\n");
     fprintf(stdout, "          Compress <infile> into ONE single LZ4 block. Used for the ARM .data section\n\n");
-    fprintf(stdout, "       fpga_compress -v <infile1> <infile2> ... <infile_n> <outfile>\n");
+    fprintf(stdout, "       fpga_compress -v [<infile> ...] <outfile>\n");
     fprintf(stdout, "          Extract Version Information from FPGA bitstream files and write it to <outfile>\n\n");
     fprintf(stdout, "       fpga_compress -d <infile> <outfile(s)>\n");
     fprintf(stdout, "          Decompress <infile>. Write one output file per bitstream it holds\n\n");
@@ -434,7 +434,10 @@ static void print_version_info_preamble(FILE *outfile, int num_infiles) {
     fprintf(outfile, "\n\n");
     fprintf(outfile, "#include \"fpga.h\"\n\n");
     fprintf(outfile, "const int g_fpga_bitstream_num = %d;\n", num_infiles);
-    fprintf(outfile, "const FPGA_VERSION_INFORMATION g_fpga_version_information[%d] = {\n", num_infiles);
+    fprintf(outfile, "const FPGA_VERSION_INFORMATION g_fpga_version_information[%d] = {\n", num_infiles ? num_infiles : 1);
+    if (num_infiles == 0) {
+        fprintf(outfile, "    { 0, FPGA_BITSTREAM_UNKNOWN }\n");
+    }
 }
 
 static int generate_fpga_version_info(FILE *infile[], char *infile_names[], int num_infiles, FILE *outfile) {
@@ -455,7 +458,8 @@ static int generate_fpga_version_info(FILE *infile[], char *infile_names[], int 
                  !memcmp("fpga_pm3_ult_hf_15.ncd", version_string, sizeof("fpga_pm3_ult_hf_15.ncd") - 1))
             fprintf(outfile, ", FPGA_BITSTREAM_HF_15 }");
         else if (!memcmp("fpga_pm3_hf.ncd", version_string, sizeof("fpga_pm3_hf.ncd") - 1) ||
-                 !memcmp("fpga_pm3_ult_hf.ncd", version_string, sizeof("fpga_pm3_ult_hf.ncd") - 1))
+                 !memcmp("fpga_pm3_ult_hf.ncd", version_string, sizeof("fpga_pm3_ult_hf.ncd") - 1) ||
+                 !memcmp("fpga_icopyx_hf.ncd", version_string, sizeof("fpga_icopyx_hf.ncd") - 1))
             fprintf(outfile, ", FPGA_BITSTREAM_HF }");
         else if (!memcmp("fpga_pm3_felica.ncd", version_string, sizeof("fpga_pm3_felica.ncd") - 1) ||
                  !memcmp("fpga_pm3_ult_felica.ncd", version_string, sizeof("fpga_pm3_ult_felica.ncd") - 1))
@@ -559,8 +563,13 @@ int main(int argc, char **argv) {
         }
 
         if (num_input_files == 0) {
-            usage();
-            return (EXIT_FAILURE);
+            // Only allow an empty version table for a C output. A missing
+            // output argument must never truncate the sole input bitstream.
+            const char *ext = strrchr(argv[argc - 1], '.');
+            if (!generate_version_file || argc != 3 || !ext || strcmp(ext, ".c")) {
+                usage();
+                return (EXIT_FAILURE);
+            }
         }
 
         if (single_block && num_input_files != 1) {
@@ -568,8 +577,10 @@ int main(int argc, char **argv) {
             return (EXIT_FAILURE);
         }
 
-        FILE **infiles = calloc(num_input_files, sizeof(FILE *));
-        char **infile_names = calloc(num_input_files, sizeof(char *));
+        // A client-only build still needs a version table. Avoid calloc(0).
+        size_t slots = num_input_files ? num_input_files : 1;
+        FILE **infiles = calloc(slots, sizeof(FILE *));
+        char **infile_names = calloc(slots, sizeof(char *));
         if (infiles == NULL || infile_names == NULL) {
             fprintf(stderr, "Failed to allocate memory\n\n");
             free(infile_names);

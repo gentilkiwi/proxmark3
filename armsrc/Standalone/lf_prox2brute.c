@@ -34,6 +34,8 @@
 #include "lfops.h"
 #include "parity.h"
 
+#define FPGA_EMBED_IN_FLASH_LF
+
 #define CARDNUM_START 0
 #define CARDNUM_END 0xFFFF
 #define FACILITY_CODE 2

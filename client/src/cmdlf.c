@@ -802,6 +802,13 @@ static uint32_t lf_capture_timeout_ms(const sample_config *config, uint32_t samp
     return ms;
 }
 
+// Only a completed capture reports the number of bits in BigBuf.
+static int lf_capture_samples(const PacketResponseNG *resp, uint8_t bits_per_sample, bool verbose) {
+    if (resp->status != PM3_SUCCESS) return resp->status;
+    if (resp->length != sizeof(uint32_t) || bits_per_sample == 0) return PM3_EWRONGANSWER;
+    return getSamples(resp->data.asDwords[0] / bits_per_sample, verbose);
+}
+
 // abortable: <Enter> stops a trigger wait, hint: say so before waiting
 static int lf_read_internal(bool realtime, bool verbose, uint64_t samples, bool cotag, bool abortable, bool hint) {
     if (!g_session.pm3_present) return PM3_ENOTTY;
@@ -874,6 +881,7 @@ static int lf_read_internal(bool realtime, bool verbose, uint64_t samples, bool 
                 PrintAndLogEx(INFO, "Waiting for the trigger, press " _GREEN_("<Enter>") " or the " _GREEN_("pm3 button") " to abort");
             }
             while (WaitForResponseTimeoutW(CMD_LF_ACQ_RAW_ADC, &resp, 100, false) == false) {
+                if (IsCommunicationThreadDead()) return PM3_EIO;
                 if (kbd_enter_pressed()) {
                     // any USB data ends the device's wait for the trigger, it still replies
                     SendCommandNG(CMD_BREAK_LOOP, NULL, 0);
@@ -882,7 +890,7 @@ static int lf_read_internal(bool realtime, bool verbose, uint64_t samples, bool 
                 }
             }
         } else if (is_trigger_threshold_set) {
-            WaitForResponse(CMD_LF_ACQ_RAW_ADC, &resp);
+            if (!WaitForResponse(CMD_LF_ACQ_RAW_ADC, &resp)) return PM3_EIO;
         } else {
 
             if (WaitForResponseTimeout(CMD_LF_ACQ_RAW_ADC, &resp, lf_capture_timeout_ms(&current_config, payload.samples)) == false) {
@@ -890,9 +898,7 @@ static int lf_read_internal(bool realtime, bool verbose, uint64_t samples, bool 
                 return PM3_ETIMEOUT;
             }
         }
-        // response is number of bits read
-        uint32_t size = (resp.data.asDwords[0] / bits_per_sample);
-        return getSamples(size, verbose);
+        return lf_capture_samples(&resp, bits_per_sample, verbose);
     }
 
     return PM3_SUCCESS;
@@ -1055,16 +1061,14 @@ int lf_sniff(bool realtime, bool verbose, uint64_t samples) {
         SendCommandNG(CMD_LF_SNIFF_RAW_ADC, (uint8_t *)&payload, sizeof(payload));
         PacketResponseNG resp;
         if (is_trigger_threshold_set) {
-            WaitForResponse(CMD_LF_SNIFF_RAW_ADC, &resp);
+            if (!WaitForResponse(CMD_LF_SNIFF_RAW_ADC, &resp)) return PM3_EIO;
         } else {
             if (WaitForResponseTimeout(CMD_LF_SNIFF_RAW_ADC, &resp, lf_capture_timeout_ms(&current_config, payload.samples)) == false) {
                 PrintAndLogEx(WARNING, "( lf_sniff ) command execution time out");
                 return PM3_ETIMEOUT;
             }
         }
-        // response is number of bits read
-        uint32_t size = (resp.data.asDwords[0] / bits_per_sample);
-        getSamples(size, verbose);
+        return lf_capture_samples(&resp, bits_per_sample, verbose);
     }
 
     return PM3_SUCCESS;

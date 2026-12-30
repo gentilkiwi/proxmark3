@@ -35,6 +35,8 @@
 #include "mifaresim.h" // mifare1ksim
 #include "mifareutil.h"
 
+#define FPGA_EMBED_IN_FLASH_HF
+
 /*
  * `hf_mfcsim` simulates mifare classic 1k dumps uploaded to flash.
  * It requires RDV4 hardware (for flash and battery).

@@ -40,6 +40,8 @@
 #include "ticks_apis.h"
 #include "util.h"
 
+#define FPGA_EMBED_IN_FLASH_HF
+
 /*
  * `hf_mattyrun` tries to dump MIFARE Classic cards into emulator memory and emulates them.
  *

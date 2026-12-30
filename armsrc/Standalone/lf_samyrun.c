@@ -25,6 +25,8 @@
 #include "dbprint.h"
 #include "ticks_apis.h"
 
+#define FPGA_EMBED_IN_FLASH_LF
+
 #define OPTS 2
 
 void ModInfo(void) {

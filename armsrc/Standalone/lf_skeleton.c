@@ -23,6 +23,8 @@
 #include "util.h"
 #include "dbprint.h"
 
+#define FPGA_EMBED_IN_FLASH_LF
+
 void ModInfo(void) {
     DbpString("  LF skeleton mode -  aka Skeleton ( iceman )");
 }

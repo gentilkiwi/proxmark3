@@ -116,77 +116,34 @@ endef
 
 PLTNAME = Unknown Platform
 PLATFORM_FPGA = fpga-undefined
+FPGA_PREFIX = fpga_pm3
 
 PLATFORM_DEFS =
 ifeq ($(PLATFORM),PM3RDV4)
-    # FPGA bitstream files, the order doesn't matter anymore
-    FPGA_BITSTREAMS = fpga_pm3_hf.bit
-    ifneq ($(SKIP_LF),1)
-        FPGA_BITSTREAMS += fpga_pm3_lf.bit
-    endif
-    ifneq ($(SKIP_FELICA),1)
-        FPGA_BITSTREAMS += fpga_pm3_felica.bit
-    endif
-    ifneq ($(SKIP_ISO15693),1)
-        FPGA_BITSTREAMS += fpga_pm3_hf_15.bit
-    endif
     PLATFORM_DEFS = -DWITH_SMARTCARD -DWITH_FLASH -DRDV4 -DCHIP_AT91SAM7S
     PLTNAME = Proxmark3 RDV4
     PLATFORM_FPGA = xc2s30
     RDV4 = yes
 else ifeq ($(PLATFORM),PM3OTHER)
     $(warning PLATFORM=PM3OTHER is deprecated, please use PLATFORM=PM3GENERIC)
-    # FPGA bitstream files, the order doesn't matter anymore
-    FPGA_BITSTREAMS = fpga_pm3_hf.bit
-    ifneq ($(SKIP_LF),1)
-        FPGA_BITSTREAMS += fpga_pm3_lf.bit
-    endif
-    ifneq ($(SKIP_FELICA),1)
-        FPGA_BITSTREAMS += fpga_pm3_felica.bit
-    endif
-    ifneq ($(SKIP_ISO15693),1)
-        FPGA_BITSTREAMS += fpga_pm3_hf_15.bit
-    endif
     PLTNAME = Proxmark3 generic target
     PLATFORM_FPGA = xc2s30
     ifeq ($(LED_ORDER),PM3EASY)
         PLATFORM_DEFS = -DLED_ORDER_PM3EASY -DCHIP_AT91SAM7S
     endif
 else ifeq ($(PLATFORM),PM3GENERIC)
-    # FPGA bitstream files, the order doesn't matter anymore
-    FPGA_BITSTREAMS = fpga_pm3_hf.bit
-    ifneq ($(SKIP_LF),1)
-        FPGA_BITSTREAMS += fpga_pm3_lf.bit
-    endif
-    ifneq ($(SKIP_FELICA),1)
-        FPGA_BITSTREAMS += fpga_pm3_felica.bit
-    endif
-    ifneq ($(SKIP_ISO15693),1)
-        FPGA_BITSTREAMS += fpga_pm3_hf_15.bit
-    endif
     PLTNAME = Proxmark3 generic target
     PLATFORM_FPGA = xc2s30
     ifeq ($(LED_ORDER),PM3EASY)
         PLATFORM_DEFS = -DLED_ORDER_PM3EASY -DCHIP_AT91SAM7S
     endif
 else ifeq ($(PLATFORM),PM3ICOPYX)
-    # FPGA bitstream files, the order doesn't matter anymore - only hf has a bitstream
-    FPGA_BITSTREAMS = fpga_icopyx_hf.bit
+    FPGA_PREFIX = fpga_icopyx
     PLATFORM_DEFS = -DWITH_FLASH -DICOPYX -DXC3 -DCHIP_AT91SAM7S
     PLTNAME = iCopy-X with XC3S100E
     PLATFORM_FPGA = xc3s100e
 else ifeq ($(PLATFORM),PM3ULTIMATE)
-    # FPGA bitstream files, the order doesn't matter anymore - only hf has a bitstream
-    FPGA_BITSTREAMS = fpga_pm3_ult_hf.bit
-    ifneq ($(SKIP_LF),1)
-        FPGA_BITSTREAMS += fpga_pm3_ult_lf.bit
-    endif
-    ifneq ($(SKIP_FELICA),1)
-        FPGA_BITSTREAMS += fpga_pm3_ult_felica.bit
-    endif
-    ifneq ($(SKIP_ISO15693),1)
-        FPGA_BITSTREAMS += fpga_pm3_ult_hf_15.bit
-    endif
+    FPGA_PREFIX = fpga_pm3_ult
     PLATFORM_DEFS = -DWITH_FLASH -DXC2S50 -DCHIP_AT91SAM7S
     PLTNAME = Proxmark3 Ultimate with XC2S50
     PLATFORM_FPGA = xc2s50
@@ -203,6 +160,26 @@ else ifeq ($(PLATFORM),PM5)
     PLATFORM_SIZE = 1024
 else
     $(error Invalid or empty PLATFORM: $(PLATFORM). $(KNOWN_DEFINITIONS))
+endif
+
+ifneq ($(PLATFORM),PM5)
+    # FPGA bitstream files, the order doesn't matter anymore
+    FPGA_ROLES := hf
+    ifneq ($(SKIP_LF),1)
+        FPGA_ROLES += lf
+    endif
+    ifneq ($(SKIP_FELICA),1)
+        FPGA_ROLES += felica
+    endif
+    ifneq ($(SKIP_ISO15693),1)
+        FPGA_ROLES += hf_15
+    endif
+    # iCopy-X switches all logical roles within its single HF image.
+    ifeq ($(PLATFORM),PM3ICOPYX)
+        FPGA_BITSTREAMS := $(FPGA_PREFIX)_hf.bit
+    else
+        FPGA_BITSTREAMS := $(addprefix $(FPGA_PREFIX)_,$(addsuffix .bit,$(FPGA_ROLES)))
+    endif
 endif
 
 ifeq ($(ENABLE_HFMFDESETEST),1)
@@ -370,6 +347,25 @@ ifneq (,$(STANDALONE_PLATFORM_DEFS))
     PLATFORM_DEFS+=$(STANDALONE_PLATFORM_DEFS)
 endif
 
+ifeq ($(FPGA_ON_DEMAND),1)
+    ifeq ($(PLATFORM),PM5)
+        $(error FPGA_ON_DEMAND requires a Xilinx FPGA)
+    endif
+    PLATFORM_DEFS += -DFPGA_ON_DEMAND
+    export FPGA_PREFIX FPGA_ROLES
+    ifneq ($(filter-out $(FPGA_ROLES),$(FPGA_FORCE_IN_FLASH)),)
+        $(error Unavailable FPGA images: $(filter-out $(FPGA_ROLES),$(FPGA_FORCE_IN_FLASH)))
+    endif
+    export FPGA_FORCED := $(sort $(FPGA_FORCE_IN_FLASH))
+    export STANDALONE
+    ifeq ($(strip $(STANDALONE) $(FPGA_FORCED)),)
+        export SKIP_FPGA_EMBED := true
+        PLATFORM_DEFS += -DFPGA_NO_EMBED
+    else ifeq ($(SKIP_FPGA_EMBED),true)
+        $(error Cannot skip FPGA embedding with STANDALONE or FPGA_FORCE_IN_FLASH)
+    endif
+endif
+
 $(info $(findstring WITH_STANDALONE_*,$(PLATFORM_DEFS)))
 
 # Misc (LCD support)
@@ -417,6 +413,8 @@ ifneq ($(PLATFORM), $(CACHED_PLATFORM))
 else ifneq ($(PLATFORM_EXTRAS), $(CACHED_PLATFORM_EXTRAS))
     PLATFORM_CHANGED=true
 else ifneq ($(strip $(PLATFORM_DEFS)), $(strip $(CACHED_PLATFORM_DEFS)))
+    PLATFORM_CHANGED=true
+else ifneq ($(FPGA_FORCED), $(strip $(CACHED_FPGA_FORCE_IN_FLASH)))
     PLATFORM_CHANGED=true
 endif
 

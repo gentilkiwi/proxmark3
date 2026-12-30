@@ -51,6 +51,8 @@
 #include "BigBuf.h"
 #include "parity.h"
 
+#define FPGA_EMBED_IN_FLASH_LF
+
 // What card number should be used for the bruteforce?
 // In some systems, card number 1 is valid, so this may be a good starting point.
 #define CARD_NUMBER 1

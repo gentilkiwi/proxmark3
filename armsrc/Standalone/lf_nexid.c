@@ -35,6 +35,8 @@
 #include "lfnexwatch.h"
 #include "commonutil.h"
 
+#define FPGA_EMBED_IN_FLASH_LF
+
 /*
  * `lf_nexid` sniffs after LF Nexwatch ID credentials, and stores them in internal
  * flash. It requires RDV4 hardware (for flash and battery).

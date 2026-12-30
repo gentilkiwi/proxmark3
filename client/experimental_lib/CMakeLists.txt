@@ -891,7 +891,9 @@ foreach (dep IN LISTS PM3_BUNDLED_DEPS)
 endforeach()
 
 set(PM3_LIBRARY_TARGETS pm3rrg_rdv4 pm3rrg_rdv4_static)
+include(${PM3_ROOT}/client/FPGA.cmake)
 foreach (target IN LISTS PM3_LIBRARY_TARGETS)
+    target_link_libraries(${target} PRIVATE pm3_fpga_images)
     target_compile_definitions(${target} PRIVATE LIBPM3)
     target_compile_options(${target} PUBLIC -Wall -Werror -Wno-format-zero-length -O3)
     target_include_directories(${target} PRIVATE

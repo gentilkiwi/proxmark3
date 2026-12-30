@@ -308,6 +308,31 @@ VERSIONSRC = version_pm3.c \
 # Do not move this inclusion before the definition of {THUMB,ASM,ARM}SRC
 include ../common_arm/Makefile.common
 
+# Use the firmware's own preprocessor so nested modes and #ifdefs count.
+ifneq (,$(filter -DFPGA_ON_DEMAND,$(PLATFORM_DEFS)))
+ifneq ($(MAKECMDGOALS),clean)
+    ifneq ($(STANDALONE),)
+        mode := $(shell echo $(STANDALONE) | tr A-Z a-z)
+        FPGA_REQUIRED := $(shell $(CROSS_CC) $(CROSS_CFLAGS) -mthumb -E -dM Standalone/$(mode).c | \
+            awk '$$2 ~ /^FPGA_EMBED_IN_FLASH_/ { sub(/^FPGA_EMBED_IN_FLASH_/, "", $$2); print tolower($$2) }')
+        ifeq ($(FPGA_REQUIRED),)
+            $(error No FPGA image declared by $(STANDALONE))
+        endif
+        # The object also depends on the .c files included by DANKARMULTI.
+        FPGA_MODE_DEP := $(OBJDIR)/$(mode).o
+    endif
+    FPGA_KEEP := $(sort $(FPGA_REQUIRED) $(FPGA_FORCED))
+    ifneq ($(filter-out $(FPGA_ROLES),$(FPGA_KEEP)),)
+        $(error Unavailable FPGA images: $(filter-out $(FPGA_ROLES),$(FPGA_KEEP)))
+    endif
+    ifeq ($(PLATFORM),PM3ICOPYX)
+        FPGA_KEEP := $(if $(FPGA_KEEP),hf)
+    endif
+    FPGA_KEEP := $(addprefix $(FPGA_PREFIX)_,$(addsuffix .bit,$(FPGA_KEEP)))
+    FPGA_BITSTREAMS := $(filter $(FPGA_KEEP),$(FPGA_BITSTREAMS))
+endif
+endif
+
 # Link-time optimisation. Code is generated at link time, hence the codegen flags there.
 # Kept out: ARM mode objects, the version object, and string.c (memcpy/memset may be called by LTO codegen)
 # Chosen per object through $@: a target-specific variable would reach every object via version_pm3.c
@@ -351,7 +376,7 @@ version_pm3.c: default_version_pm3.c $(OBJDIR)/fpga_version_info.o $(FPGA_ALL_O_
 	$(info [-] CHECK $@)
 	$(Q)$(SH) ../tools/mkversion.sh $@ || $(CP) $< $@
 
-fpga_version_info.c: $(FPGA_BITSTREAMS) $(FPGA_COMPRESSOR)
+fpga_version_info.c: $(FPGA_BITSTREAMS) $(FPGA_MODE_DEP) $(FPGA_COMPRESSOR) ../common_arm/Makefile.hal
 	$(info [-] GEN $@)
 	$(Q)$(FPGA_COMPRESSOR) -v $(filter %.bit,$^) $@
 
@@ -359,7 +384,7 @@ $(OBJDIR)/fpga_all.o: $(OBJDIR)/fpga_all.bit.z
 	$(info [-] GEN $@)
 	$(Q)$(CROSS_OBJCOPY) -O elf32-littlearm -I binary -B arm --prefix-sections=fpga_all_bit $^ $@
 
-$(OBJDIR)/fpga_all.bit.z: $(FPGA_BITSTREAMS) $(FPGA_COMPRESSOR)
+$(OBJDIR)/fpga_all.bit.z: $(FPGA_BITSTREAMS) $(FPGA_MODE_DEP) $(FPGA_COMPRESSOR) ../common_arm/Makefile.hal
 	$(info [-] GEN $@)
 ifeq ($(Q),@)
 	@$(FPGA_COMPRESSOR) $(filter %.bit,$^) $@ >/dev/null

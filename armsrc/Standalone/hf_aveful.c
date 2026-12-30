@@ -44,6 +44,8 @@
 #include "mifareutil.h"
 #include "iso14443a.h"
 
+#define FPGA_EMBED_IN_FLASH_HF
+
 #define SAK 0x00
 #define ATQA0 0x44
 #define ATQA1 0x00

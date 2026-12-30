@@ -34,6 +34,8 @@
 #include "legicrfsim.h"
 #include "legic.h"
 
+#define FPGA_EMBED_IN_FLASH_HF
+
 /*
  * `hf_legicsim` simulates legic prime MIM1024 dumps uploaded to flash.
  * It requires RDV4 hardware (for flash and battery).

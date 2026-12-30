@@ -31,6 +31,9 @@
 #include "spiffs.h"
 #include "ticks_apis.h"
 #include "lfdemod.h"
+
+#define FPGA_EMBED_IN_FLASH_LF
+
 /*
  * `lf_hidcollect` sniffs after LF HID credentials, and stores them in internal
  * flash. It requires RDV4 hardware (for flash and battery).

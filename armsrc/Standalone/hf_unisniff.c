@@ -127,6 +127,12 @@
 #include "BigBuf.h"
 #include "string.h"
 
+#define FPGA_EMBED_IN_FLASH_HF
+#define FPGA_EMBED_IN_FLASH_HF_15
+#ifdef WITH_FELICA
+#define FPGA_EMBED_IN_FLASH_FELICA
+#endif
+
 #define HF_UNISNIFF_PROTOCOL            "14a"
 #define HF_UNISNIFF_LOGFILE             "hf_unisniff"
 #define HF_UNISNIFF_LOGEXT              ".trace"

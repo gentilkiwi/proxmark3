@@ -32,6 +32,8 @@
 #include "usb_cdc_apis.h"
 #include "usb_read_ng.h"
 
+#define FPGA_EMBED_IN_FLASH_HF
+
 // To enable CARDHOPPER_USB, add the following line in your Makefile.platform
 // STANDALONE_PLATFORM_DEFS+=-DCARDHOPPER_USB
 

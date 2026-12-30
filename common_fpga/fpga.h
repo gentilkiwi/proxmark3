@@ -21,14 +21,25 @@
 #include <inttypes.h>
 
 #define FPGA_BITSTREAM_FIXED_HEADER_SIZE    sizeof(bitparse_fixed_header)
+// Section b (part) and exact section e size, excluding the .bit header and padding.
+#define FPGA_TYPE_XC2S30   "2s30vq100"
+#define FPGA_TYPE_XC2S50   "2s50tq144"
+#define FPGA_TYPE_XC3S100E "3s100evq100"
+#define FPGA_PAYLOAD_XC2S30   42096u
+#define FPGA_PAYLOAD_XC2S50   69900u
+#define FPGA_PAYLOAD_XC3S100E 72668u
+
 #if defined XC3
-#define FPGA_TYPE "3s100evq100"
+#define FPGA_TYPE FPGA_TYPE_XC3S100E
+#define FPGA_PAYLOAD_SIZE FPGA_PAYLOAD_XC3S100E
 #define FPGA_CONFIG_SIZE                    72864L  // FPGA .bit file rounded up to next multiple of 288
 #elif defined XC2S50
-#define FPGA_TYPE "2s50tq144"
+#define FPGA_TYPE FPGA_TYPE_XC2S50
+#define FPGA_PAYLOAD_SIZE FPGA_PAYLOAD_XC2S50
 #define FPGA_CONFIG_SIZE                    69984L  // FPGA .bit file rounded up to next multiple of 288
 #else
-#define FPGA_TYPE "2s30vq100"
+#define FPGA_TYPE FPGA_TYPE_XC2S30
+#define FPGA_PAYLOAD_SIZE FPGA_PAYLOAD_XC2S30
 #define FPGA_CONFIG_SIZE                    42336L  // FPGA .bit file rounded up to next multiple of 288
 #endif
 // LZ4 sliding-window / staging size for ONE compressed block, not the image:
@@ -55,6 +66,7 @@ typedef enum {
     FPGA_BITSTREAM_HF_FELICA,
     FPGA_BITSTREAM_HF_15,
     FPGA_BITSTREAM_MAX = FPGA_BITSTREAM_HF_15,
+    FPGA_BITSTREAM_CUSTOM = 6, // Fixed USB ID for volatile images without standard SPI commands.
     FPGA_CONFIG_COUNT
 } FPGA_config;
 

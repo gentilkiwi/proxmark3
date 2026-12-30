@@ -30,6 +30,8 @@
 #include "BigBuf.h"
 #include "commonutil.h"
 
+#define FPGA_EMBED_IN_FLASH_LF
+
 #define MAX_IND 16 // 4 LEDs - 2^4 combinations
 #define LF_CLOCK 64 // for 125kHz
 

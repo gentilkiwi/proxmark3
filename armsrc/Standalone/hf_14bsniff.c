@@ -49,6 +49,8 @@
 #include "ticks_apis.h"
 #include "BigBuf.h"
 
+#define FPGA_EMBED_IN_FLASH_HF
+
 #define HF_14BSNIFF_LOGFILE "hf_14bsniff.trace"
 
 static void DownloadTraceInstructions(void) {

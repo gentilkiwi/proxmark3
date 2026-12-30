@@ -26,6 +26,8 @@
 #include "ticks_apis.h"
 #include "lfops.h"
 
+#define FPGA_EMBED_IN_FLASH_LF
+
 void ModInfo(void) {
     DbpString("  LF HID ProxII bruteforce - aka Proxbrute ( Brad Antoniewicz )");
 }

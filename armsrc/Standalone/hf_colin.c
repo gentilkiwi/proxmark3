@@ -37,6 +37,8 @@
 #include "spiffs.h"
 #include "frozen.h"
 
+#define FPGA_EMBED_IN_FLASH_HF
+
 #define MF1KSZ 1024
 #define MF1KSZSIZE 64
 #define AUTHENTICATION_TIMEOUT 848

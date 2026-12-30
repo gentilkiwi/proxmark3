@@ -9,6 +9,14 @@ PLATFORM=PM3RDV4
 # uncomment the line below
 #PLATFORM=PM3GENERIC
 
+# Enable automatic FPGA transfers and manual 'hw fpga' commands on
+# PM3GENERIC, PM3RDV4, PM3ULTIMATE and PM3ICOPYX.
+# Standalone modes keep their required images. STANDALONE= requires none.
+# FPGA_FORCE_IN_FLASH adds extra images (lf, hf, hf_15, felica).
+# iCopy-X uses one combined image for all roles.
+#FPGA_ON_DEMAND=1
+#FPGA_FORCE_IN_FLASH=lf hf
+
 # For ICOPY-X and PM3 Max:
 # uncomment the two lines below
 #PLATFORM=PM3ICOPYX

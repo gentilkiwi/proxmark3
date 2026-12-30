@@ -44,6 +44,8 @@ from the client to view the stored quadlets.
 #include "BigBuf.h"
 #include "string.h"
 
+#define FPGA_EMBED_IN_FLASH_HF
+
 #define DELAY_READER_AIR2ARM_AS_SNIFFER (2 + 3 + 8)
 #define DELAY_TAG_AIR2ARM_AS_SNIFFER (3 + 14 + 8)
 

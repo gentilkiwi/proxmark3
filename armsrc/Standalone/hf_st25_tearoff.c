@@ -70,6 +70,8 @@
 #include "protocols.h"
 #include "crc16.h"      // compute_crc
 
+#define FPGA_EMBED_IN_FLASH_HF
+
 //=============================================================================
 // FLASH MEMORY REQUIREMENT CHECK
 //=============================================================================

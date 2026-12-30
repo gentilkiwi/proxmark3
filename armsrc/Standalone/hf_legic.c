@@ -31,6 +31,8 @@
 #include "legic.h"          // legic_card_select_t struct
 #include "spiffs.h"         // flashmem
 
+#define FPGA_EMBED_IN_FLASH_HF
+
 /*
  * To list all dump files from flash:
  *

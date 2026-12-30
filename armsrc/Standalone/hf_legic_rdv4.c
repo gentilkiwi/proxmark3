@@ -32,6 +32,8 @@
 #include "string.h"
 #include <inttypes.h>
 
+#define FPGA_EMBED_IN_FLASH_HF
+
 #define LEGIC_SLOT_COUNT 7
 #define LEGIC_DUMP_FILENAME_FORMAT "hf-legic-slot-%u.bin"
 

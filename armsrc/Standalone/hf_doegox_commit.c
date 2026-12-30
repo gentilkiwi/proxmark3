@@ -80,6 +80,8 @@
 #include "commonutil.h"
 #include "BigBuf.h"
 
+#define FPGA_EMBED_IN_FLASH_HF
+
 typedef enum {
     ST_LOOK_FOR_CARD = 0,
     ST_SNIFF_COMMIT,

@@ -157,9 +157,8 @@ message(STATUS "STANDALONE = ${STANDALONE}")
 message(STATUS "STANDALONE_MODES = ${STANDALONE_MODES}")
 
 # Check if the specified standalone mode is valid, and set the corresponding definitions.
-#  'MATCHES' is used to check if the specified standalone mode is in the list of valid modes.
-if (DEFINED STANDALONE)
-    if ("${STANDALONE_MODES}" MATCHES "${STANDALONE}")
+if (NOT STANDALONE STREQUAL "")
+    if (STANDALONE IN_LIST STANDALONE_MODES)
         string(TOUPPER ${STANDALONE} STANDALONE_UPPER)
         set(STANDALONE_PLATFORM_DEFS ${STANDALONE_PLATFORM_DEFS} "-DWITH_STANDALONE_${STANDALONE_UPPER}")
         # Required for SmartCard, set '-DWITH_SMARTCARD'

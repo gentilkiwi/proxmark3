@@ -42,6 +42,8 @@
 #include "protocols.h"
 #include "cmd.h"
 
+#define FPGA_EMBED_IN_FLASH_HF
+
 void ModInfo(void) {
     DbpString("  HF - Reading Visa cards & Emulating a Visa EMV Transaction(ISO14443) - ( Penegui )");
 }

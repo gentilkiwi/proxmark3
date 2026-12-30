@@ -31,6 +31,8 @@
 #include "cmd.h"
 #include "commonutil.h"
 
+#define FPGA_EMBED_IN_FLASH_HF
+
 void ModInfo(void) {
     DbpString("  HF - Reading VISA cards & Emulating a VISA MSD Transaction(ISO14443) - ( Salvador Mendoza )");
 }

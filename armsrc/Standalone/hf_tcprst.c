@@ -30,6 +30,8 @@
 #include "protocols.h"
 #include "cmd.h"
 
+#define FPGA_EMBED_IN_FLASH_HF
+
 void ModInfo(void) {
     DbpString("  HF - IKEA Rothult ST25TA, Standalone Master Key Dump/Emulation ( ISO14443 ) - ( Nick Draffen )");
 }

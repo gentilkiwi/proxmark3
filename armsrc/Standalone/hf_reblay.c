@@ -32,6 +32,8 @@
 
 #include "usart.h" // Bluetooth reading & writing
 
+#define FPGA_EMBED_IN_FLASH_HF
+
 void ModInfo(void) {
     DbpString("  HF - Relaying ISO/14443A data over Bluetooth - ( Salvador Mendoza )");
 }

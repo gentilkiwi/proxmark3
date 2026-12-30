@@ -65,6 +65,8 @@
 #include "buzzer.h"
 #endif
 
+#define FPGA_EMBED_IN_FLASH_HF_15
+
 #define STATE_READ  0
 #define STATE_WRITE 1
 

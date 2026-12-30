@@ -23,6 +23,9 @@ ifeq ($(PLTNAME),)
     ifneq ($(PLATFORM), $(CACHED_PLATFORM))
         $(error platform definitions have been changed, please "make clean" at the root of the project)
     endif
+    ifneq ($(filter 1,$(FPGA_ON_DEMAND)), $(if $(filter -DFPGA_ON_DEMAND,$(CACHED_PLATFORM_DEFS)),1))
+        $(error FPGA_ON_DEMAND changed, please run "make client" at the root of the project)
+    endif
 endif
 include ../Makefile.defs
 
@@ -1340,6 +1343,18 @@ src/pm3_pywrap.c: pm3.i
 src/version_pm3.c: default_version_pm3.c .FORCE
 	$(info [=] CHECK $@)
 	$(Q)$(SH) ../tools/mkversion.sh $@ || $(CP) $< $@
+
+ifeq ($(FPGA_ON_DEMAND),1)
+PM3CFLAGS += -DFPGA_ON_DEMAND
+$(OBJDIR)/cmdfpga.o: PM3CFLAGS += -I$(OBJDIR)
+$(OBJDIR)/cmdfpga.o: $(OBJDIR)/fpga_pm3_data.h
+PM3_CLIENT_BITS := $(foreach prefix,fpga_pm3 fpga_pm3_ult,$(addprefix ../fpga/$(prefix)_,lf.bit hf.bit felica.bit hf_15.bit))
+PM3_CLIENT_BITS += ../fpga/fpga_icopyx_hf.bit
+$(OBJDIR)/fpga_pm3_data.h: ../tools/mkfpga.sh $(PM3_CLIENT_BITS) Makefile
+	$(info [=] GEN $@)
+	$(Q)$(MKDIR) $(dir $@)
+	$(Q)$(SH) $< $@ $(filter %.bit,$^)
+endif
 
 # easy printing of MAKE VARIABLES
 print-%: ; @echo $* = $($*)

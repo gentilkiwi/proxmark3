@@ -35,6 +35,9 @@
 #include "util_darwin.h" // en/dis-ableNapp();
 #include "usart_defs.h"
 #include "commonutil.h"   // sprint_bitrate
+#ifdef FPGA_ON_DEMAND
+#include "cmdfpga.h"
+#endif
 
 // #define COMMS_DEBUG
 // #define COMMS_DEBUG_RAW
@@ -202,6 +205,22 @@ void SendCommandOLD(uint64_t cmd, uint64_t arg0, uint64_t arg1, uint64_t arg2, c
     send_command_old(cmd, arg0, arg1, arg2, data, len, false);
 }
 
+static size_t frame_ng(PacketCommandNGRaw *tx, uint16_t cmd, size_t len) {
+    tx->pre.magic = COMMANDNG_PREAMBLE_MAGIC;
+    tx->pre.ng = true;
+    tx->pre.length = len;
+    tx->pre.cmd = cmd;
+    PacketCommandNGPostamble *post = (PacketCommandNGPostamble *)(tx->data + len);
+    if (g_conn.send_via_fpc_usart ? g_conn.send_with_crc_on_fpc : g_conn.send_with_crc_on_usb) {
+        uint8_t first, second;
+        compute_crc(CRC_14443_A, (uint8_t *)tx, sizeof(tx->pre) + len, &first, &second);
+        post->crc = (first << 8) | second;
+    } else {
+        post->crc = COMMANDNG_POSTAMBLE_MAGIC;
+    }
+    return sizeof(tx->pre) + len + sizeof(*post);
+}
+
 void SendCommandNG(uint16_t cmd, uint8_t *data, size_t len) {
 #ifdef COMMS_DEBUG
     PrintAndLogEx(INFO, "Sending NG");
@@ -216,8 +235,6 @@ void SendCommandNG(uint16_t cmd, uint8_t *data, size_t len) {
         PrintAndLogEx(WARNING, "Sending " _RED_("%zu") " bytes of payload is too much for this device ( max " _YELLOW_("%u") " ), abort", len, maxlen);
         return;
     }
-
-    PacketCommandNGPostamble *tx_post = (PacketCommandNGPostamble *)((uint8_t *)&txBufferNG + sizeof(PacketCommandNGPreamble) + len);
 
     pthread_mutex_lock(&txBufferMutex);
     /**
@@ -234,28 +251,15 @@ void SendCommandNG(uint16_t cmd, uint8_t *data, size_t len) {
         return;
     }
 
-    txBufferNG.pre.magic = COMMANDNG_PREAMBLE_MAGIC;
-    txBufferNG.pre.ng = true;
-    txBufferNG.pre.length = len;
-    txBufferNG.pre.cmd = cmd;
     if (len > 0 && data) {
         memcpy(&txBufferNG.data, data, len);
     }
-
-    if ((g_conn.send_via_fpc_usart && g_conn.send_with_crc_on_fpc) || ((!g_conn.send_via_fpc_usart) && g_conn.send_with_crc_on_usb)) {
-        uint8_t first = 0, second = 0;
-        compute_crc(CRC_14443_A, (uint8_t *)&txBufferNG, sizeof(PacketCommandNGPreamble) + len, &first, &second);
-        tx_post->crc = (first << 8) + second;
-    } else {
-        tx_post->crc = COMMANDNG_POSTAMBLE_MAGIC;
-    }
-
-    txBufferNGLen = sizeof(PacketCommandNGPreamble) + len + sizeof(PacketCommandNGPostamble);
+    txBufferNGLen = frame_ng(&txBufferNG, cmd, len);
 
 #ifdef COMMS_DEBUG_RAW
     print_hex_break((uint8_t *)&txBufferNG.pre, sizeof(PacketCommandNGPreamble), 32);
     print_hex_break((uint8_t *)&txBufferNG.data, len, 32);
-    print_hex_break((uint8_t *)tx_post, sizeof(PacketCommandNGPostamble), 32);
+    print_hex_break(txBufferNG.data + len, sizeof(PacketCommandNGPostamble), 32);
 #endif
     txBuffer_pending = true;
 
@@ -268,6 +272,13 @@ void SendCommandNG(uint16_t cmd, uint8_t *data, size_t len) {
     // before looking at the send buffer at all
     uart_wakeup();
 
+#ifdef FPGA_ON_DEMAND
+    // A final command with no radio reply may still need the client. Keep
+    // servicing requests until the ARM processes QUIT, or the link times out.
+    if (cmd == CMD_QUIT_SESSION && g_pm3_capabilities.fpga_on_demand) {
+        WaitForResponseTimeoutW(cmd, NULL, 1000, false);
+    }
+#endif
 //__atomic_test_and_set(&txcmd_pending, __ATOMIC_SEQ_CST);
 }
 
@@ -328,10 +339,42 @@ static int getReply(PacketResponseNG *packet) {
 }
 
 //-----------------------------------------------------------------------------
+#ifdef FPGA_ON_DEMAND
+// The communication thread owns the port. Queuing a synchronous reply to
+// ourselves could deadlock if the user has already queued the next command.
+static int answer_fpga_request(const PacketResponseNG *packet, uint64_t *block_deadline) {
+    fpga_pm3_request_t req;
+    if (!g_pm3_capabilities.fpga_on_demand || !packet->ng || packet->status != PM3_SUCCESS || packet->length != sizeof(req)) {
+        return PM3_EWRONGANSWER;
+    }
+    memcpy(&req, packet->data.asBytes, sizeof(req));
+    if (req.version != FPGA_PM3_VERSION || req.offset % FPGA_PM3_BLOCK_SIZE) {
+        return PM3_EWRONGANSWER;
+    }
+    size_t size = 0;
+    const uint8_t *payload = pm3_fpga_payload(req.target, &size);
+    size_t len = req.offset < size ? MIN(FPGA_PM3_BLOCK_SIZE, size - req.offset) : 0;
+    PacketCommandNGRaw tx;
+    memcpy(tx.data, &req, sizeof(req));
+    if (payload && len && sizeof(req) + len <= g_conn.max_cmd_data_size) {
+        memcpy(tx.data + sizeof(req), payload + req.offset, len);
+    } else {
+        len = 0; // Header alone declines the request.
+    }
+    size_t bytes = frame_ng(&tx, packet->cmd, sizeof(req) + len);
+    int status = uart_send(sp, (uint8_t *)&tx, bytes);
+    if (status == PM3_SUCCESS) {
+        // Hold the next command only while more FPGA blocks are expected.
+        *block_deadline = (len && req.offset + len < size) ? msclock() + 1000 : 0;
+    }
+    return status;
+}
+#endif
+
 // Entry point into our code: called whenever we received a packet over USB
 // that we weren't necessarily expecting, for example a debug print.
 //-----------------------------------------------------------------------------
-static void PacketResponseReceived(PacketResponseNG *packet) {
+static int PacketResponseReceived(PacketResponseNG *packet, uint64_t *block_deadline) {
 
     // we got a packet, reset WaitForResponseTimeout timeout
     uint64_t prev_clk = __atomic_load_n(&last_packet_time, __ATOMIC_SEQ_CST);
@@ -342,6 +385,18 @@ static void PacketResponseReceived(PacketResponseNG *packet) {
 //    PrintAndLogEx(NORMAL, "[%07"PRIu64"] RECV %s magic %08x length %04x status %04x crc %04x cmd %04x",
 //                clk - prev_clk, packet->ng ? "NG" : "OLD", packet->magic, packet->length, packet->status, packet->crc, packet->cmd);
 
+#ifdef FPGA_ON_DEMAND
+    if (packet->cmd == CMD_FPGA_BITSTREAM_REQUEST) {
+        return answer_fpga_request(packet, block_deadline);
+    }
+    // A failed load returns on the original opcode. Let the usual waiter
+    // handle that reply, and release any command queued behind the transfer.
+    if (*block_deadline && packet->ng && packet->status == PM3_EIO) {
+        *block_deadline = 0;
+    }
+#else
+    (void)block_deadline;
+#endif
     switch (packet->cmd) {
         // First check if we are handling a debug message
         case CMD_DEBUG_PRINT_STRING: {
@@ -404,6 +459,7 @@ static void PacketResponseReceived(PacketResponseNG *packet) {
             break;
         }
     }
+    return PM3_SUCCESS;
 }
 
 // The reconnect device thread.
@@ -490,6 +546,7 @@ __attribute__((force_align_arg_pointer))
     const communication_arg_t *connection = (communication_arg_t *)targ;
     uint32_t rxlen;
     bool commfailed = false;
+    uint64_t block_deadline = 0;
     PacketResponseNG rx;
     PacketResponseNGRaw rx_raw;
     // Stash the last state of is_receiving_raw, to detect if state changed
@@ -703,7 +760,9 @@ __attribute__((force_align_arg_pointer))
                         print_hex_break((uint8_t *)&rx_raw.data, rx_raw.pre.length, 32);
                         print_hex_break((uint8_t *)&rx_raw.foopost, sizeof(PacketResponseNGPostamble), 32);
 #endif
-                        PacketResponseReceived(&rx);
+                        if (PacketResponseReceived(&rx, &block_deadline) == PM3_EIO) {
+                            commfailed = true;
+                        }
                     }
                 } else {                               // Old style reply
                     PacketResponseOLD rx_old;
@@ -734,7 +793,7 @@ __attribute__((force_align_arg_pointer))
                         rx.oldarg[2] = rx_old.arg[2];
                         rx.length = PM3_CMD_DATA_SIZE_OLD;
                         memcpy(&rx.data, &rx_old.d, rx.length);
-                        PacketResponseReceived(&rx);
+                        PacketResponseReceived(&rx, &block_deadline);
                         if (rx.cmd == CMD_ACK) {
                             ACK_received = true;
                         }
@@ -787,7 +846,15 @@ __attribute__((force_align_arg_pointer))
         }
 
         if (txBuffer_pending) {
-
+#ifdef FPGA_ON_DEMAND
+            bool cancel = txBufferNGLen && (txBufferNG.pre.cmd == CMD_BREAK_LOOP ||
+                                           txBufferNG.pre.cmd == CMD_FPGA_BITSTREAM_CONFIG_ABORT);
+            if (!cancel && block_deadline && msclock() < block_deadline) {
+                pthread_mutex_unlock(&txBufferMutex);
+                continue;
+            }
+            block_deadline = 0;
+#endif
             if (txBufferNGLen) { // NG packet
                 res = uart_send(sp, (uint8_t *) &txBufferNG, txBufferNGLen);
                 if (res == PM3_EIO) {
@@ -816,6 +883,13 @@ __attribute__((force_align_arg_pointer))
 
     // wake senders waiting on a buffer this thread will never send
     pthread_mutex_lock(&txBufferMutex);
+#ifdef FPGA_ON_DEMAND
+    // Do not replay a command deferred by an interrupted FPGA transfer.
+    if (block_deadline && txBuffer_pending) {
+        txBuffer_pending = false;
+        txBufferNGLen = 0;
+    }
+#endif
     pthread_cond_broadcast(&txBufferSig);
     pthread_mutex_unlock(&txBufferMutex);
 
@@ -1145,6 +1219,9 @@ int TestProxmark(pm3_device_t *dev) {
 
     bool is_ble_conn = (memcmp(g_conn.serial_port_name, "ble:", 4) == 0);
     g_conn.max_cmd_data_size = CAPABILITIES_LEGACY_CMD_DATA_SIZE;
+#ifdef FPGA_ON_DEMAND
+    g_pm3_capabilities.fpga_on_demand = false;
+#endif
 
     uint16_t len = 32;
     uint8_t data[len];
@@ -1175,6 +1252,16 @@ int TestProxmark(pm3_device_t *dev) {
         return PM3_ETIMEOUT;
     }
 
+#ifdef FPGA_ON_DEMAND
+    // A reconnect may have met the previous session's unfinished upload.
+    // Retry only the connection probe, never the interrupted radio command.
+    if (resp.ng && resp.status == PM3_EOPABORTED && resp.length == 0) {
+        SendCommandNG(CMD_PING, data, len);
+        if (!WaitForResponseTimeoutW(CMD_PING, &resp, timeout, false)) {
+            return PM3_ETIMEOUT;
+        }
+    }
+#endif
     if (memcmp(data, resp.data.asBytes, len) != 0) {
         if (is_ble_conn) {
             PrintAndLogEx(WARNING, "BLE: PM3 returned an invalid startup ping reply");

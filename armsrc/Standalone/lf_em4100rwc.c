@@ -39,6 +39,8 @@
 #include "spiffs.h"
 #include "commonutil.h"
 
+#define FPGA_EMBED_IN_FLASH_LF
+
 #ifdef WITH_FLASH
 #include "flashmem.h"
 #endif

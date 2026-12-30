@@ -14,6 +14,8 @@ set(_fc_MYCFLAGS -std=c99 -O1 -D_ISOC99_SOURCE)
 
 if (PLATFORM STREQUAL PM3ICOPYX)
     set(_fc_MYDEFS -DXC3)
+elseif (PLATFORM STREQUAL "PM3ULTIMATE")
+    set(_fc_MYDEFS -DXC2S50)
 else ()
     set(_fc_MYDEFS)
 endif ()
@@ -32,6 +34,10 @@ set(_fc_MYSRCS ${_fc_MYSRCS}
 set(FPGA_COMPRESS fpga_compress)
 get_exe_suffix(FPGA_COMPRESS_EXE_SUFFIX ${C_COMPILER_HOST})
 get_filename_component(FPGA_COMPRESS_EXE "${CMAKE_CURRENT_LIST_DIR}/fpga_compress/${FPGA_COMPRESS}${FPGA_COMPRESS_EXE_SUFFIX}" ABSOLUTE) # executable filename + suffix
+# Each Xilinx target has its own maximum bitstream size.
+if (NOT PLATFORM STREQUAL "PM5")
+    set(FPGA_COMPRESS_EXE "${CMAKE_CURRENT_BINARY_DIR}/${FPGA_COMPRESS}-${PLATFORM_FPGA}${FPGA_COMPRESS_EXE_SUFFIX}")
+endif ()
 add_custom_command(OUTPUT ${FPGA_COMPRESS_EXE}
         # COMMAND ${CMAKE_COMMAND} -E echo "[=] CC ${FPGA_COMPRESS} executable"
         COMMAND ${C_COMPILER_HOST}

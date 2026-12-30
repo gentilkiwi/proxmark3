@@ -33,6 +33,8 @@
 #include "lfops.h"
 #include "commonutil.h"    // ARRAYLEN
 
+#define FPGA_EMBED_IN_FLASH_LF
+
 #define MAX_IND 4
 
 void LED_Slot(int i);

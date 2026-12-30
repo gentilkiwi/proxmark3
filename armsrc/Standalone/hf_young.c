@@ -32,6 +32,8 @@
 #include "iso14443a.h"
 #include "protocols.h"
 
+#define FPGA_EMBED_IN_FLASH_HF
+
 #define OPTS 2
 
 typedef struct {

@@ -18,6 +18,9 @@
 // mode once it is configured.
 //-----------------------------------------------------------------------------
 #include "fpga_loader.h"
+#ifdef FPGA_ON_DEMAND
+#include "cmd.h"
+#endif
 #include "fpga_apis.h"
 
 #include "proxmark3_arm.h"
@@ -47,6 +50,125 @@ extern uint32_t _binary_obj_fpga_all_bit_z_start[], _binary_obj_fpga_all_bit_z_e
 // For high-capacity FPGA chips, the FPGA firmware may have been merged,
 // and this flag can let us know which mode it is running in?
 static int downloaded_bitstream = FPGA_BITSTREAM_UNKNOWN;
+
+#ifdef FPGA_ON_DEMAND
+PacketCommandNG *g_fpga_transfer;
+static bool loaded_from_client;
+static uint8_t pending_target;
+static uint32_t received;
+static bool requested_from_client;
+
+// A command can already be on the wire when we ask for the first block.
+// Keep one NG packet outside BigBuf, which the radio driver will reuse.
+// Only the main loop may consume it, after the current handler returns.
+static PacketCommandNG deferred;
+static bool quit_after_deferred;
+// Only the link that started a transfer may supply data or confirm DONE.
+static bool transfer_usb, transfer_fpc;
+
+static bool same_transport(void) {
+    return g_reply_via_usb == transfer_usb && g_reply_via_fpc == transfer_fpc;
+}
+
+bool FpgaTakeDeferred(PacketCommandNG *packet) {
+    if (!deferred.ng) {
+        return false;
+    }
+    *packet = deferred;
+    memset(&deferred, 0, sizeof(deferred));
+    if (quit_after_deferred) {
+        deferred.ng = true;
+        deferred.cmd = CMD_QUIT_SESSION;
+        quit_after_deferred = false;
+    }
+    g_reply_via_usb = transfer_usb;
+    g_reply_via_fpc = transfer_fpc;
+    return true;
+}
+
+static bool receive_block(PacketCommandNG *block) {
+    uint32_t start = GetTickCount();
+    do {
+        WDT_HIT();
+        int res = receive_ng(block);
+        if (res == PM3_ENODATA) {
+            continue;
+        }
+        if (res != PM3_SUCCESS) {
+            g_reply_via_usb = transfer_usb;
+            g_reply_via_fpc = transfer_fpc;
+            return false;
+        }
+        if (!same_transport()) {
+            // A different transport cannot interrupt or join this transfer.
+            if (block->cmd != CMD_FPGA_BITSTREAM_REQUEST) {
+                reply_ng(block->cmd, PM3_EOPABORTED, NULL, 0);
+            }
+            g_reply_via_usb = transfer_usb;
+            g_reply_via_fpc = transfer_fpc;
+            continue;
+        }
+        if (block->cmd == CMD_FPGA_BITSTREAM_REQUEST) {
+            return block->ng;
+        }
+        if (block->cmd == CMD_FPGA_BITSTREAM_CONFIG_ABORT || block->cmd == CMD_BREAK_LOOP) {
+            if (!block->ng || block->length) {
+                reply_ng(block->cmd, PM3_EINVARG, NULL, 0);
+                continue;
+            }
+            if (block->cmd == CMD_FPGA_BITSTREAM_CONFIG_ABORT) {
+                reply_ng(block->cmd, PM3_SUCCESS, NULL, 0);
+            }
+            return false;
+        }
+        if (block->ng && !deferred.ng) {
+            deferred = *block;
+        } else if (block->ng && block->cmd == CMD_QUIT_SESSION && !block->length) {
+            // A script can close immediately after a second no-reply command.
+            // Keep the connection alive until both have run.
+            quit_after_deferred = true;
+        } else {
+            reply_ng(block->cmd, PM3_EOPABORTED, NULL, 0);
+        }
+    } while (GetTickCountDelta(start) < 750);
+    return false;
+}
+
+static bool request_fpga(uint8_t target, PacketCommandNG *block) {
+    static uint16_t transfer;
+    fpga_pm3_request_t req = {.version = FPGA_PM3_VERSION, .target = target, .transfer = ++transfer};
+    if (FpgaPm3Start(target, FPGA_PAYLOAD_SIZE) != PM3_SUCCESS) {
+        goto fail;
+    }
+    while (received < FPGA_PAYLOAD_SIZE) {
+        req.offset = received;
+        if (reply_ng(CMD_FPGA_BITSTREAM_REQUEST, PM3_SUCCESS, (uint8_t *)&req, sizeof(req)) != PM3_SUCCESS) {
+            goto fail;
+        }
+        if (!receive_block(block)) {
+            goto fail;
+        }
+        size_t len = MIN(FPGA_PM3_BLOCK_SIZE, FPGA_PAYLOAD_SIZE - received);
+        if (block->length != sizeof(req) + len ||
+                memcmp(block->data.asBytes, &req, sizeof(req)) ||
+                FpgaPm3Write(req.offset, block->data.asBytes + sizeof(req), len) != PM3_SUCCESS) {
+            goto fail;
+        }
+    }
+    if (FpgaPm3Finish() == PM3_SUCCESS) {
+        requested_from_client = true;
+        return true;
+    }
+
+fail:
+    FpgaPm3Abort();
+    // Discard queued work instead of replaying it after a failed transfer.
+    while (FpgaTakeDeferred(block)) {
+        reply_ng(block->cmd, PM3_EOPABORTED, NULL, 0);
+    }
+    return false;
+}
+#endif
 
 //----------------------------------------------------------------------------
 // Uncompress (inflate) the FPGA data. Returns one decompressed byte with each call.
@@ -84,7 +206,9 @@ static int bitstream_target_to_index(int bitstream_target) {
     if (bitstream_target < FPGA_BITSTREAM_MIN || bitstream_target > FPGA_BITSTREAM_MAX) {
         return -1;
     }
-#if defined XC3 || defined PM5
+#ifdef FPGA_NO_EMBED
+    return -1;
+#elif defined XC3 || defined PM5
     // All modes share the same physical image.
     return 0;
 #else
@@ -174,9 +298,7 @@ static void RAMFUNC DownloadFPGA_run(const uint8_t *data, uint32_t len) {
     }
 }
 
-// TODO DXL: Abstract this function
-// Download the fpga image starting at current stream position with length FpgaImageLen bytes
-static bool DownloadFPGA(uint32_t FpgaImageLen, lz4_streamp_t compressed_fpga_stream, uint8_t *output_buffer) {
+static bool FpgaDownloadBegin(void) {
     int i = 0;
     static bool fpga_powered = false;  // FPGA power is never switched off again
 
@@ -225,10 +347,31 @@ static bool DownloadFPGA(uint32_t FpgaImageLen, lz4_streamp_t compressed_fpga_st
     AT91C_BASE_PIOA->PIO_PDR = GPIO_SPCK | GPIO_MOSI;
 #endif
 
-    if (i == 0) {
+    return i != 0;
+}
+
+static bool FpgaDownloadFinish(void) {
+    // continue to clock FPGA until ready signal goes high
+    int i = 100000;
+    while (!Gpio_FPGA_DONE_Read()) {
+        if (i == 0) {
+            return false;
+        }
+        Gpio_FPGA_CCLK_High();
+        Gpio_FPGA_CCLK_Low();
+        i--;
+    }
+    if (!Gpio_FPGA_NINIT_Read()) {
+        return false;
+    }
+    LED_D_OFF();
+    return true;
+}
+
+static bool DownloadFPGA(uint32_t FpgaImageLen, lz4_streamp_t compressed_fpga_stream, uint8_t *output_buffer) {
+    if (!FpgaDownloadBegin()) {
         goto fail;
     }
-
     while (FpgaImageLen > 0) {
         uint32_t n = 0;
         uint8_t *run = get_fpga_stream_run(FpgaImageLen, &n, compressed_fpga_stream, output_buffer);
@@ -247,22 +390,9 @@ static bool DownloadFPGA(uint32_t FpgaImageLen, lz4_streamp_t compressed_fpga_st
         goto fail;
     }
 
-    // continue to clock FPGA until ready signal goes high
-    i = 100000;
-    while (!Gpio_FPGA_DONE_Read()) {
-        if (i == 0) {
-            goto fail;
-        }
-        Gpio_FPGA_CCLK_High();
-        Gpio_FPGA_CCLK_Low();
-        i--;
+    if (FpgaDownloadFinish()) {
+        return true;
     }
-    if (!Gpio_FPGA_NINIT_Read()) {
-        goto fail;
-    }
-    LED_D_OFF();
-    return true;
-
 fail:
     Gpio_FPGA_NPROGRAM_Low();
     // crude error indicator, leave both red LEDs on and return
@@ -319,6 +449,11 @@ static uint32_t bitparse_payload_length(lz4_streamp_t stream, uint8_t *output_bu
 //----------------------------------------------------------------------------
 #if defined XC3 || defined PM5
 static bool FpgaConfCurrentMode(int bitstream_target) {
+#ifdef FPGA_ON_DEMAND
+    if (downloaded_bitstream == FPGA_BITSTREAM_CUSTOM) {
+        return false;
+    }
+#endif
     // fpga "XC3S100E" image is merged. If fpga image is no init, We need load hf_lf_allinone.bit.
     if (downloaded_bitstream != FPGA_BITSTREAM_UNKNOWN) {
         // gpio function setup
@@ -342,15 +477,35 @@ static bool FpgaConfCurrentMode(int bitstream_target) {
 }
 #endif
 
+// Publish the logical role only after DONE, regardless of the image source.
+static void activate_fpga(int target) {
+    downloaded_bitstream = target;
+#ifdef FPGA_ON_DEMAND
+    if (target == FPGA_BITSTREAM_CUSTOM) {
+        return; // Arbitrary files need not implement PM3 SPI commands.
+    }
+#endif
+#ifdef XC3
+    FpgaConfCurrentMode(target);
+#endif
+    FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
+}
+
 //----------------------------------------------------------------------------
 // Check which FPGA image is currently loaded (if any). If necessary
 // decompress and load the correct (HF or LF) image to the FPGA
 //----------------------------------------------------------------------------
 static bool FpgaDownloadAndGoEx(int bitstream_target, bool keep_em) {
     int idx = bitstream_target_to_index(bitstream_target);
+#ifdef FPGA_ON_DEMAND
+    if (pending_target || bitstream_target < FPGA_BITSTREAM_MIN || bitstream_target > FPGA_BITSTREAM_MAX) {
+        return false;
+    }
+#else
     if (idx < 0) {
         return false;
     }
+#endif
 
     // check whether or not the bitstream is already loaded
     if (FpgaGetCurrent() == bitstream_target) {
@@ -374,6 +529,16 @@ static bool FpgaDownloadAndGoEx(int bitstream_target, bool keep_em) {
     // direct return.
     if (FpgaConfCurrentMode(bitstream_target)) {
         return true;
+    }
+#endif
+
+#ifdef FPGA_ON_DEMAND
+    if (idx < 0) {
+        if (g_fpga_transfer == NULL) {
+            return false;
+        }
+        send_wtx(FPGA_LOAD_WAIT_TIME);
+        return request_fpga(bitstream_target, g_fpga_transfer);
     }
 #endif
 
@@ -409,14 +574,7 @@ static bool FpgaDownloadAndGoEx(int bitstream_target, bool keep_em) {
     }
 
     if (loaded) {
-        downloaded_bitstream = bitstream_target;
-#if defined XC3
-        // first download fpga image to hf
-        // we need to change fpga status to hf
-        FpgaConfCurrentMode(bitstream_target);
-#endif
-        // turn off antenna
-        FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
+        activate_fpga(bitstream_target);
     }
 
     // Return the ring buffer to BigBuf on both success and failure.
@@ -451,6 +609,12 @@ int FpgaGetCurrent(void) {
 }
 
 void FpgaResetBitstream(void) {
+#ifdef FPGA_ON_DEMAND
+    requested_from_client = false;
+    loaded_from_client = false;
+    pending_target = FPGA_BITSTREAM_UNKNOWN;
+    received = 0;
+#endif
     downloaded_bitstream = FPGA_BITSTREAM_UNKNOWN;
 }
 
@@ -459,5 +623,134 @@ void FpgaResetBitstream(void) {
 //----------------------------------------------------------------------------
 const char *FpgaGetCurrentVersionString(void) {
     int idx = bitstream_target_to_index(FpgaGetCurrent());
+#ifdef FPGA_ON_DEMAND
+    if (loaded_from_client) {
+        return "Volatile image (hw fpga status)";
+    }
+#endif
     return idx < 0 ? "Unknown" : g_fpga_version_information[idx].versionString;
 }
+
+#ifdef FPGA_ON_DEMAND
+bool FpgaHasEmbedded(int target) {
+    return bitstream_target_to_index(target) >= 0;
+}
+
+// The client sends the Xilinx payload only. The target is known before NPROGRAM.
+static void pm3_prepare(void) {
+    AT91C_BASE_PDC_SSC->PDC_PTCR = AT91C_PDC_RXTDIS | AT91C_PDC_TXTDIS;
+    FpgaSetup24MHzClk();
+    FpgaResetComInterface();
+    FpgaResetBitstream();
+    g_hf_field_active = false;
+    g_hf_field_timeout_active = false;
+}
+
+void FpgaPm3Status(fpga_pm3_status_t *status) {
+    bool done = Gpio_FPGA_DONE_Read();
+    if (!done && downloaded_bitstream != FPGA_BITSTREAM_UNKNOWN) {
+        FpgaResetBitstream();
+    }
+    *status = (fpga_pm3_status_t) {
+        .version = FPGA_PM3_VERSION,
+        .active = downloaded_bitstream,
+        .flags = FPGA_PM3_ON_DEMAND | (done ? FPGA_PM3_DONE : 0) |
+                 (loaded_from_client ? FPGA_PM3_VOLATILE : 0) | (requested_from_client ? FPGA_PM3_REQUESTED : 0),
+        .pending = pending_target,
+        .received = received,
+    };
+    // A single iCopy-X image serves all logical roles.
+    for (int role = FPGA_BITSTREAM_MIN; role <= FPGA_BITSTREAM_MAX; ++role) {
+        if (FpgaHasEmbedded(role)) {
+            status->available |= 1u << role;
+        }
+    }
+}
+
+void FpgaPm3Abort(void) {
+    if (pending_target) {
+        FpgaPm3Off();
+    }
+}
+
+void FpgaPm3Off(void) {
+    // An unfinished or custom image cannot be assumed to speak the standard SPI protocol.
+    if (pending_target || loaded_from_client) {
+        Gpio_FPGA_NPROGRAM_Low();
+        LED_D_OFF();
+    } else {
+        FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
+    }
+    FpgaResetBitstream();
+}
+
+int FpgaPm3Start(uint8_t target, uint32_t length) {
+    if (target < FPGA_BITSTREAM_MIN || (target > FPGA_BITSTREAM_MAX && target != FPGA_BITSTREAM_CUSTOM) ||
+            length != FPGA_PAYLOAD_SIZE) {
+        return PM3_EINVARG;
+    }
+    if (pending_target) {
+        return PM3_EOPABORTED;
+    }
+    pm3_prepare();
+    if (!FpgaDownloadBegin()) {
+        Gpio_FPGA_NPROGRAM_Low();
+        LED_D_OFF();
+        return PM3_EIO;
+    }
+    transfer_usb = g_reply_via_usb;
+    transfer_fpc = g_reply_via_fpc;
+    pending_target = target;
+    return PM3_SUCCESS;
+}
+
+int FpgaPm3Write(uint32_t offset, const uint8_t *data, size_t length) {
+    if (!pending_target || offset != received || !length || length > FPGA_PAYLOAD_SIZE - received) {
+        return PM3_EINVARG;
+    }
+    if (!same_transport()) {
+        return PM3_EOPABORTED;
+    }
+    DownloadFPGA_run(data, length);
+    if (!Gpio_FPGA_NINIT_Read()) {
+        FpgaPm3Abort();
+        return PM3_EIO;
+    }
+    received += length;
+    return PM3_SUCCESS;
+}
+
+int FpgaPm3Finish(void) {
+    if (!pending_target || received != FPGA_PAYLOAD_SIZE) {
+        return PM3_EINVARG;
+    }
+    if (!same_transport()) {
+        return PM3_EOPABORTED;
+    }
+    if (!FpgaDownloadFinish()) {
+        FpgaPm3Abort();
+        return PM3_EIO;
+    }
+    activate_fpga(pending_target);
+    loaded_from_client = true;
+    pending_target = FPGA_BITSTREAM_UNKNOWN;
+    received = 0;
+    return PM3_SUCCESS;
+}
+
+int FpgaPm3Restore(uint8_t target) {
+    if (!FpgaHasEmbedded(target)) {
+        return PM3_EINVARG;
+    }
+    if (pending_target) {
+        return PM3_EOPABORTED;
+    }
+    // Force the embedded copy even when the resident upload has the same target.
+    pm3_prepare();
+    if (!FpgaDownloadAndGo_keep_EM(target)) {
+        Gpio_FPGA_NPROGRAM_Low();
+        return PM3_EIO;
+    }
+    return PM3_SUCCESS;
+}
+#endif

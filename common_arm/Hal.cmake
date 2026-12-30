@@ -8,11 +8,13 @@
 +--------------------------------------------+
 | PM3ICOPYX       | iCopy-X with XC3S100E    |
 +--------------------------------------------+
+| PM3ULTIMATE     | PM3 Ultimate, XC2S50     |
++--------------------------------------------+
 | PM5             | Proxmark5                |
 +--------------------------------------------+
 ]]
 set(PLATFORM "PM3RDV4" CACHE STRING "Default platform is PM3RDV4 if no platform specified")
-set_property(CACHE PLATFORM PROPERTY STRINGS "PM3RDV4" "PM3GENERIC" "PM3ICOPYX" "PM5")
+set_property(CACHE PLATFORM PROPERTY STRINGS "PM3RDV4" "PM3GENERIC" "PM3ICOPYX" "PM3ULTIMATE" "PM5")
 
 #[[
 +============================================+
@@ -39,19 +41,9 @@ set(SKIP_FPGA_EMBED FALSE CACHE STRING "It is enabled by default. Package the fp
 # The arm platform name & fpga platform name
 set(PLTNAME "Unknown Platform")
 set(PLATFORM_FPGA "fpga-undefined")
+set(FPGA_PREFIX fpga_pm3)
 
 if (PLATFORM STREQUAL "PM3RDV4")
-    # FPGA bitstream files, the order doesn't matter anymore
-    set(FPGA_BITSTREAMS ../fpga/fpga_pm3_hf.bit)
-    if (NOT SKIP_LF)
-        list(APPEND FPGA_BITSTREAMS ../fpga/fpga_pm3_lf.bit)
-    endif ()
-    if (NOT SKIP_FELICA)
-        list(APPEND FPGA_BITSTREAMS ../fpga/fpga_pm3_felica.bit)
-    endif ()
-    if (NOT SKIP_ISO15693)
-        list(APPEND FPGA_BITSTREAMS ../fpga/fpga_pm3_hf_15.bit)
-    endif ()
     set(PLATFORM_DEFS -DWITH_SMARTCARD -DWITH_FLASH -DRDV4 -DCHIP_AT91SAM7S)
     set(PLTNAME "Proxmark3 RDV4")
     set(PLATFORM_FPGA "xc2s30")
@@ -62,10 +54,15 @@ elseif (PLATFORM STREQUAL "PM3OTHER")
 elseif (PLATFORM STREQUAL "PM3GENERIC")
     set(_IS_GENERIC TRUE)
 elseif (PLATFORM STREQUAL "PM3ICOPYX")
-    set(FPGA_BITSTREAMS ../fpga/fpga_icopyx_hf.bit)
+    set(FPGA_PREFIX fpga_icopyx)
     set(PLATFORM_DEFS -DWITH_FLASH -DICOPYX -DXC3 -DCHIP_AT91SAM7S)
     set(PLTNAME "iCopy-X with XC3S100E")
     set(PLATFORM_FPGA "xc3s100e")
+elseif (PLATFORM STREQUAL "PM3ULTIMATE")
+    set(FPGA_PREFIX fpga_pm3_ult)
+    set(PLATFORM_DEFS -DWITH_FLASH -DXC2S50 -DCHIP_AT91SAM7S)
+    set(PLTNAME "Proxmark3 Ultimate with XC2S50")
+    set(PLATFORM_FPGA "xc2s50")
 elseif (PLATFORM STREQUAL "PM5")
     # TODO DXL 我们暂时不需要指定FPGA比特流文件，因为实际上我们大概率要做FPGA的静态烧录，而不是附加到ARM固件中动态下载
     set(FPGA_BITSTREAMS ../fpga/fpga_pm3_hf.bit) # TODO DXL 虽然可以不把打包比特流，但是还是得把FPGA的版本信息给生成，让EXE依赖。
@@ -76,26 +73,55 @@ elseif (PLATFORM STREQUAL "PM5")
     set(PLATFORM_FPGA "GW1NR-LV2MG49GC6/i5")
     set(PM5 TRUE)
 else ()
-    message(FATAL_ERROR "Invalid or empty PLATFORM: ${PLATFORM}. Known platforms: PM3RDV4, PM3GENERIC, PM3ICOPYX (PM3OTHER is deprecated)")
+    message(FATAL_ERROR "Invalid or empty PLATFORM: ${PLATFORM}. Known platforms: PM3RDV4, PM3GENERIC, PM3ICOPYX, PM3ULTIMATE (PM3OTHER is deprecated)")
 endif ()
 
 # PM3GENERIC and PM3OTHER
 if (_IS_GENERIC)
-    set(FPGA_BITSTREAMS ../fpga/fpga_pm3_hf.bit)
-    if (NOT SKIP_LF)
-        list(APPEND FPGA_BITSTREAMS ../fpga/fpga_pm3_lf.bit)
-    endif ()
-    if (NOT SKIP_FELICA)
-        list(APPEND FPGA_BITSTREAMS ../fpga/fpga_pm3_felica.bit)
-    endif ()
-    if (NOT SKIP_ISO15693)
-        list(APPEND FPGA_BITSTREAMS ../fpga/fpga_pm3_hf_15.bit)
-    endif ()
     set(PLTNAME "Proxmark3 generic target")
     set(PLATFORM_FPGA "xc2s30")
     set(PLATFORM_DEFS -DCHIP_AT91SAM7S)
     if (LED_ORDER STREQUAL "PM3EASY")
         list(APPEND PLATFORM_DEFS -DLED_ORDER_PM3EASY)
+    endif ()
+endif ()
+
+if (NOT PLATFORM STREQUAL "PM5")
+    # FPGA bitstream files, the order doesn't matter anymore
+    set(FPGA_ROLES hf)
+    set(FPGA_BITSTREAMS)
+    if (NOT SKIP_LF)
+        list(APPEND FPGA_ROLES lf)
+    endif ()
+    if (NOT SKIP_FELICA)
+        list(APPEND FPGA_ROLES felica)
+    endif ()
+    if (NOT SKIP_ISO15693)
+        list(APPEND FPGA_ROLES hf_15)
+    endif ()
+    # iCopy-X switches all logical roles within its single HF image.
+    if (PLATFORM STREQUAL "PM3ICOPYX")
+        set(FPGA_BITSTREAMS ../fpga/${FPGA_PREFIX}_hf.bit)
+    else ()
+        foreach (role IN LISTS FPGA_ROLES)
+            list(APPEND FPGA_BITSTREAMS ../fpga/${FPGA_PREFIX}_${role}.bit)
+        endforeach ()
+    endif ()
+endif ()
+
+option(FPGA_ON_DEMAND "Enable automatic and manual loading of Xilinx images from the client" OFF)
+set(FPGA_FORCE_IN_FLASH "" CACHE STRING "Additional FPGA images to embed (lf, hf, hf_15, felica)")
+if (FPGA_ON_DEMAND)
+    if (PLATFORM STREQUAL "PM5")
+        message(FATAL_ERROR "FPGA_ON_DEMAND requires a Xilinx FPGA")
+    endif ()
+    list(APPEND PLATFORM_DEFS -DFPGA_ON_DEMAND)
+    string(REGEX MATCHALL "[^ \t;]+" FPGA_KEEP_ROLES "${FPGA_FORCE_IN_FLASH}")
+    if (STANDALONE STREQUAL "" AND FPGA_KEEP_ROLES STREQUAL "")
+        set(SKIP_FPGA_EMBED TRUE)
+        list(APPEND PLATFORM_DEFS -DFPGA_NO_EMBED)
+    elseif (SKIP_FPGA_EMBED)
+        message(FATAL_ERROR "SKIP_FPGA_EMBED conflicts with STANDALONE or FPGA_FORCE_IN_FLASH")
     endif ()
 endif ()
 
@@ -235,12 +261,11 @@ if (NOT SKIP_COMPRESSION)
 endif ()
 
 # Standalone mode
-if (STANDALONE_REQ_DEFS)
-    message(STATUS "-------------- PLATFORM_DEFS = ${PLATFORM_DEFS}")
-    if (NOT "${PLATFORM_DEFS};" MATCHES ".*;(${STANDALONE_REQ_DEFS});.*")
-        message(FATAL_ERROR "Chosen Standalone mode ${STANDALONE} requires ${STANDALONE_REQ_DEFS}, unsupported by ${PLTNAME}")
+foreach (req IN LISTS STANDALONE_REQ_DEFS)
+    if (NOT req IN_LIST PLATFORM_DEFS)
+        message(FATAL_ERROR "Chosen Standalone mode ${STANDALONE} requires ${req}, unsupported by ${PLTNAME}")
     endif ()
-endif ()
+endforeach ()
 if (DEFINED STANDALONE_PLATFORM_DEFS AND NOT "${STANDALONE_PLATFORM_DEFS}" STREQUAL "")
     list(APPEND PLATFORM_DEFS ${STANDALONE_PLATFORM_DEFS})
 endif ()

@@ -32,6 +32,8 @@
 #include "protocols.h"
 #include "cmd.h"
 
+#define FPGA_EMBED_IN_FLASH_HF
+
 #define STATE_READ 0
 #define STATE_EMUL 1
 

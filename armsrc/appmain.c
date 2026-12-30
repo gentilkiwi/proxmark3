@@ -685,6 +685,9 @@ static void __attribute__((noinline)) SendVersion(void) {
     // bitstream that PM5 does not run, so PM5 reports the usercode of its image instead.
     strncat(VersionString, "\n [ "_YELLOW_("FPGA")" ] \n ", sizeof(VersionString) - strlen(VersionString) - 1);
 
+#ifdef FPGA_NO_EMBED
+    strncat(VersionString, FPGA_TYPE " (on demand)", sizeof(VersionString) - strlen(VersionString) - 1);
+#endif
     for (int i = 0; i < g_fpga_bitstream_num; i++) {
         strncat(VersionString, g_fpga_version_information[i].versionString, sizeof(VersionString) - strlen(VersionString) - 1);
         if (i < g_fpga_bitstream_num - 1) {
@@ -1057,6 +1060,9 @@ static void SendCapabilities(void) {
     capabilities.bigbuf_size = BigBuf_get_size();
     capabilities.em_size = BigBuf_get_EM_size();
     capabilities.em_allocated = BigBuf_is_EM_allocated();
+#ifdef FPGA_ON_DEMAND
+    capabilities.fpga_on_demand = true;
+#endif
     capabilities.baudrate = 0; // no real baudrate for USB-CDC
 #ifdef WITH_FPC_USART
     if (g_reply_via_fpc)
@@ -1641,12 +1647,17 @@ static int8_t QCTestPM5IO(uint16_t index, uint8_t status) {
 
 #endif
 
-// static, not on the stack: this is 512 bytes and PacketReceived is already deep
-// in the call chain on a device with a small stack
-static uint8_t g_dl_chunkbuf[sizeof(download_chunk_t) + DOWNLOAD_CHUNK_MAX];
+// A download reply and an FPGA request are synchronous, never concurrent.
+// Keep their shared scratch space off the stack and out of the driver's BigBuf.
+static union {
+    uint8_t chunk[sizeof(download_chunk_t) + DOWNLOAD_CHUNK_MAX];
+#ifdef FPGA_ON_DEMAND
+    PacketCommandNG fpga;
+#endif
+} g_dl_chunkbuf;
 
 static int reply_download_chunk(uint16_t cmd, uint32_t offset, const uint8_t *data, uint16_t len) {
-    uint8_t *buf = g_dl_chunkbuf;
+    uint8_t *buf = g_dl_chunkbuf.chunk;
     download_chunk_t *chunk = (download_chunk_t *)buf;
     chunk->offset = offset;
     if (len && data) {
@@ -1674,6 +1685,41 @@ static void reply_download_done(uint16_t cmd, uint32_t bytes_sent, uint32_t extr
     reply_ng(cmd, PM3_SUCCESS, (uint8_t *)&done, sizeof(done));
 }
 
+#ifdef FPGA_ON_DEMAND
+static int pm3_fpga_control(uint16_t cmd, const uint8_t *data, size_t length) {
+    switch (cmd) {
+        case CMD_FPGA_BITSTREAM_CONFIG_START: {
+            fpga_pm3_start_t start;
+            if (length != sizeof(start)) {
+                return PM3_EINVARG;
+            }
+            memcpy(&start, data, sizeof(start));
+            return start.version == FPGA_PM3_VERSION ? FpgaPm3Start(start.target, start.file_length) : PM3_EINVARG;
+        }
+        case CMD_FPGA_BITSTREAM_CONFIG_WRITE: {
+            uint32_t offset;
+            if (length <= sizeof(offset)) {
+                return PM3_EINVARG;
+            }
+            memcpy(&offset, data, sizeof(offset));
+            return FpgaPm3Write(offset, data + sizeof(offset), length - sizeof(offset));
+        }
+        case CMD_FPGA_BITSTREAM_CONFIG_FINISH:
+            return length == 0 ? FpgaPm3Finish() : PM3_EINVARG;
+        case CMD_FPGA_BITSTREAM_CONFIG_ABORT:
+            if (length != 0) {
+                return PM3_EINVARG;
+            }
+            FpgaPm3Abort();
+            return PM3_SUCCESS;
+        case CMD_FPGA_BITSTREAM_RESTORE:
+            return length == 1 ? FpgaPm3Restore(data[0]) : PM3_EINVARG;
+        default:
+            return PM3_ENOTIMPL;
+    }
+}
+#endif
+
 static void PacketReceived(PacketCommandNG *packet) {
     /*
     if (packet->ng) {
@@ -1687,6 +1733,10 @@ static void PacketReceived(PacketCommandNG *packet) {
         case CMD_BREAK_LOOP:
             break;
         case CMD_QUIT_SESSION: {
+#ifdef FPGA_ON_DEMAND
+            // A closing client may still owe blocks for a no-reply command.
+            reply_ng(CMD_QUIT_SESSION, PM3_SUCCESS, NULL, 0);
+#endif
             g_reply_via_fpc = false;
             g_reply_via_usb = false;
             break;
@@ -1783,6 +1833,11 @@ static void PacketReceived(PacketCommandNG *packet) {
         case CMD_LF_ACQ_RAW_ADC: {
             lf_sample_payload_t *payload = (lf_sample_payload_t *)packet->data.asBytes;
             if (payload->realtime) {
+#ifdef FPGA_ON_DEMAND
+                // The client selected LF before switching to unframed USB.
+                g_fpga_transfer = NULL;
+                if (FpgaGetCurrent() != FPGA_BITSTREAM_LF) break;
+#endif
                 ReadLF_realtime(true, payload->cotag, payload->samples);
             } else {
                 int bits = SampleLF(payload->verbose, payload->samples, true, payload->cotag);
@@ -1826,6 +1881,11 @@ static void PacketReceived(PacketCommandNG *packet) {
         case CMD_LF_SNIFF_RAW_ADC: {
             lf_sample_payload_t *payload = (lf_sample_payload_t *)packet->data.asBytes;
             if (payload->realtime) {
+#ifdef FPGA_ON_DEMAND
+                // The client selected LF before switching to unframed USB.
+                g_fpga_transfer = NULL;
+                if (FpgaGetCurrent() != FPGA_BITSTREAM_LF) break;
+#endif
                 ReadLF_realtime(false, false, payload->samples);
             } else {
                 int bits = SniffLF(payload->verbose, payload->samples, true);
@@ -3890,8 +3950,12 @@ static void PacketReceived(PacketCommandNG *packet) {
             break;
         }
         case CMD_FPGA_MAJOR_MODE_OFF: { // ## FPGA Control
+#ifdef FPGA_ON_DEMAND
+            FpgaPm3Off();
+#else
             FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
             FpgaResetBitstream();
+#endif
             g_hf_field_active = false;
             g_hf_field_timeout_active = false;
             SpinDelay(200);
@@ -4720,6 +4784,30 @@ static void PacketReceived(PacketCommandNG *packet) {
             reply_old(CMD_DEVICE_INFO, dev_info, 0, 0, 0, 0);
             break;
         }
+#ifdef FPGA_ON_DEMAND
+        case CMD_FPGA_BITSTREAM_REQUEST:
+            // A block already in flight when the transfer was aborted.
+            break;
+        case CMD_FPGA_BITSTREAM_STATUS: {
+            if (packet->length != 0) {
+                reply_ng(packet->cmd, PM3_EINVARG, NULL, 0);
+                break;
+            }
+            fpga_pm3_status_t state;
+            FpgaPm3Status(&state);
+            reply_ng(packet->cmd, PM3_SUCCESS, (uint8_t *)&state, sizeof(state));
+            break;
+        }
+        case CMD_FPGA_BITSTREAM_CONFIG_START:
+        case CMD_FPGA_BITSTREAM_CONFIG_WRITE:
+        case CMD_FPGA_BITSTREAM_CONFIG_FINISH:
+        case CMD_FPGA_BITSTREAM_CONFIG_ABORT:
+        case CMD_FPGA_BITSTREAM_RESTORE: {
+            int res = pm3_fpga_control(packet->cmd, packet->data.asBytes, packet->length);
+            reply_ng(packet->cmd, res, NULL, 0);
+            break;
+        }
+#else
         case CMD_FPGA_BITSTREAM_CONFIG_START: // Merge 3 cmds to reuse some code.
         case CMD_FPGA_BITSTREAM_CONFIG_WRITE:
         case CMD_FPGA_BITSTREAM_CONFIG_FINISH: {
@@ -4760,6 +4848,7 @@ static void PacketReceived(PacketCommandNG *packet) {
             }
             break;
         }
+#endif
 #ifdef PM5
         case CMD_ANT_CONTROL_WRITE: {
             if (packet->length != sizeof(ant_control_write_t)) {
@@ -5389,9 +5478,13 @@ void __attribute__((noreturn)) AppMain(void) {
     // Configure MUX
     SetAdcMuxFor(ADC_MUXSEL_HIPKD);
 
-    // Load the FPGA image, which we have stored in our flash.
-    // (the HF version by default)
-    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_HF)) {
+    // Load the default HF image only if it is embedded.
+#ifdef FPGA_ON_DEMAND
+    const bool boot_hf = FpgaHasEmbedded(FPGA_BITSTREAM_HF);
+#else
+    const bool boot_hf = true;
+#endif
+    if (boot_hf && !FpgaDownloadAndGo(FPGA_BITSTREAM_HF)) {
         // Keep USB available so the next command can retry the load.
         LED_D_ON();
     }
@@ -5511,12 +5604,23 @@ void __attribute__((noreturn)) AppMain(void) {
         // payload itself, once it knows a packet is actually arriving.
         PacketCommandNG rx;
 
+#ifdef FPGA_ON_DEMAND
+        int ret = FpgaTakeDeferred(&rx) ? PM3_SUCCESS : receive_ng(&rx);
+#else
         int ret = receive_ng(&rx);
+#endif
         if (ret == PM3_SUCCESS) {
 #ifdef PM5
             pm5_power_boost();   // commands assume the full 288 MHz clock
 #endif
+#ifdef FPGA_ON_DEMAND
+            // Never solicit the client during boot or a standalone session.
+            g_fpga_transfer = rx.cmd == CMD_STANDALONE ? NULL : &g_dl_chunkbuf.fpga;
+#endif
             PacketReceived(&rx);
+#ifdef FPGA_ON_DEMAND
+            g_fpga_transfer = NULL;
+#endif
 #ifdef PM5
             s_button_used = BUTTON_PRESS();
             pm5_power_unboost();

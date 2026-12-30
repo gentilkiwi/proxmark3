@@ -78,6 +78,7 @@
 #include "ticks_apis.h"
 #include "BigBuf.h"
 
+#define FPGA_EMBED_IN_FLASH_HF_15
 
 
 

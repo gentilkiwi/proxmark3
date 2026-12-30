@@ -19,6 +19,7 @@ PLATFORM_FILE ?= Makefile.platform
 -include .Makefile.options.cache
 include Makefile.defs
 include common_arm/Makefile.hal
+export FPGA_ON_DEMAND
 
 # preserve relative DESTDIR path for subdir makes
 ifneq (,$(DESTDIR))
@@ -301,13 +302,15 @@ ifeq ($(PLATFORM_CHANGED),true)
 	$(Q)$(MAKE) --no-print-directory -C armsrc clean
 	$(Q)$(MAKE) --no-print-directory -C recovery clean
 	$(Q)$(MAKE) --no-print-directory -C tools/fpga_compress clean
-# clean the client only if PLATFORM got changed from or to PM3ICOPYX
-ifeq (PM3ICOPYX,$(filter PM3ICOPYX, $(PLATFORM) $(CACHED_PLATFORM)))
+# Rebuild the client when its platform-specific options change.
+ifneq ($(filter PM3ICOPYX -DFPGA_ON_DEMAND,$(PLATFORM) $(PLATFORM_DEFS)), \
+       $(filter PM3ICOPYX -DFPGA_ON_DEMAND,$(CACHED_PLATFORM) $(CACHED_PLATFORM_DEFS)))
 	$(Q)$(MAKE) --no-print-directory -C client clean
 endif
 	$(Q)$(ECHO) CACHED_PLATFORM=$(PLATFORM) > .Makefile.options.cache
 	$(Q)$(ECHO) CACHED_PLATFORM_EXTRAS=$(PLATFORM_EXTRAS) >> .Makefile.options.cache
 	$(Q)$(ECHO) CACHED_PLATFORM_DEFS=$(PLATFORM_DEFS) >> .Makefile.options.cache
+	$(Q)$(ECHO) CACHED_FPGA_FORCE_IN_FLASH=$(FPGA_FORCED) >> .Makefile.options.cache
 endif
 
 # first-run check of the build environment: toolchains, client libraries,

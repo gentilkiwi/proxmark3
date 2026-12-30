@@ -30,6 +30,8 @@
 #include "spiffs.h"
 #endif
 
+#define FPGA_EMBED_IN_FLASH_LF
+
 #define MODULE_LONG_NAME    "LF Nedap simulator"
 #define NEDAP_STANDALONE_SLOTS 4
 

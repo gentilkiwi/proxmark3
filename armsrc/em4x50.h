@@ -22,9 +22,9 @@
 #include "../include/em4x50.h"
 
 // used by standalone mode
-void em4x50_setup_read(void);
+bool em4x50_setup_read(void);
 int standard_read(int *now, uint32_t *words);
-void em4x50_setup_sim(void);
+bool em4x50_setup_sim(void);
 void em4x50_handle_commands(int *command, uint32_t *tag, bool ledcontrol);
 
 // dispatch functions (appmain.c)

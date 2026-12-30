@@ -78,12 +78,7 @@ static uint32_t iso18092_get_timeout(void) {
 
 // false when another command switched the field off or loaded another FPGA image
 bool felica_field_is_active(void) {
-#if defined XC3 || defined PM5
-    const int bitstream = FPGA_BITSTREAM_HF;
-#else
-    const int bitstream = FPGA_BITSTREAM_HF_FELICA;
-#endif
-    return felica_field_active && g_hf_field_timeout_active && (FpgaGetCurrent() == bitstream) &&
+    return felica_field_active && g_hf_field_timeout_active && (FpgaGetCurrent() == FELICA_BITSTREAM) &&
            (FpgaGetHfFieldMode() == FPGA_MAJOR_MODE_HF_ISO18092);
 }
 
@@ -629,14 +624,18 @@ bool WaitForFelicaReply(uint16_t maxbytes) {
 
 // Set up FeliCa communication (similar to iso14443a_setup)
 // field is setup for "Sending as Reader"
-bool iso18092_setup_ex(uint8_t fpga_minor_mode, uint32_t preserve_low_bytes) {
+int iso18092_setup_ex(uint8_t fpga_minor_mode, uint32_t preserve_low_bytes) {
 
     LEDsoff();
-#if defined XC3 || defined PM5
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
-#else
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF_FELICA);
-#endif
+    if (preserve_low_bytes) {
+        // FELICA_SIM_CLEAR loaded the image before the model upload.
+        if (FpgaGetCurrent() != FELICA_BITSTREAM) {
+            return PM3_EIO;
+        }
+        FpgaEnableTracing();
+    } else if (!FpgaDownloadAndGo(FELICA_BITSTREAM)) {
+        return PM3_EIO;
+    }
     hf_field_claim(FPGA_MAJOR_MODE_HF_ISO18092);
 
     // allocate command receive buffer
@@ -647,7 +646,7 @@ bool iso18092_setup_ex(uint8_t fpga_minor_mode, uint32_t preserve_low_bytes) {
 
     uint8_t *rx = BigBuf_calloc(FELICA_MAX_RF_FRAME_SIZE);
     if (rx == NULL) {
-        return false;
+        return PM3_EMALLOC;
     }
     FelicaFrameinit(&FelicaFrame, rx);
 
@@ -681,11 +680,18 @@ bool iso18092_setup_ex(uint8_t fpga_minor_mode, uint32_t preserve_low_bytes) {
 
     LED_D_ON();
     felica_field_active = true;
-    return true;
+    return PM3_SUCCESS;
 }
 
-void iso18092_setup(uint8_t fpga_minor_mode) {
-    (void)iso18092_setup_ex(fpga_minor_mode, 0);
+static bool felica_setup(uint16_t cmd, uint8_t mode) {
+    int res = iso18092_setup_ex(mode, 0);
+    if (res != PM3_SUCCESS) {
+        felica_reset_frame_mode();
+        felica_probe_mode = false;
+        reply_ng(cmd, res, NULL, 0);
+        return false;
+    }
+    return true;
 }
 
 void felica_reset_frame_mode(void) {
@@ -747,7 +753,9 @@ void felica_sendraw(const PacketCommandNG *c) {
     // Preserve compatibility with existing commands that do not send CONNECT:
     // set up reader path when starting from field-off state.
     if (!felica_field_is_active() || (do_connect && !system_select)) {
-        iso18092_setup(FPGA_HF_ISO18092_FLAG_READER | FPGA_HF_ISO18092_FLAG_NOMOD);
+        if (!felica_setup(CMD_HF_FELICA_COMMAND, FPGA_HF_ISO18092_FLAG_READER | FPGA_HF_ISO18092_FLAG_NOMOD)) {
+            return;
+        }
     } else if (restore_countsspclk(FELICA_BITS_PER_BYTE)) {
         felica_nexttransfertime = 2 * FELICA_212K_CARRIER_TO_TIMER_TICKS(DELAY_ARM2AIR_AS_READER);
     }
@@ -861,11 +869,13 @@ void felica_sendraw(const PacketCommandNG *c) {
     return;
 }
 
-void felica_sniff(uint32_t samplesToSkip) {
+bool felica_sniff(uint32_t samplesToSkip) {
 
     clear_trace();
     set_tracing(true);
-    iso18092_setup(FPGA_HF_ISO18092_FLAG_NOMOD);
+    if (!felica_setup(CMD_HF_FELICA_SNIFF, FPGA_HF_ISO18092_FLAG_NOMOD)) {
+        return false;
+    }
 
     LED_D_ON();
 
@@ -938,6 +948,7 @@ void felica_sniff(uint32_t samplesToSkip) {
     Dbprintf("Felica sniffing done, tracelen: %i", BigBuf_get_traceLen());
     reply_ng(CMD_HF_FELICA_SNIFF, retval, NULL, 0);
     LED_D_OFF();
+    return true;
 }
 
 #define RES_SVC_LEN 11 + 3
@@ -949,7 +960,9 @@ void felica_dump_lite_s(void) {
 
     // setup device.
     clear_trace();
-    iso18092_setup(FPGA_HF_ISO18092_FLAG_READER | FPGA_HF_ISO18092_FLAG_NOMOD);
+    if (!felica_setup(CMD_HF_FELICALITE_DUMP, FPGA_HF_ISO18092_FLAG_READER | FPGA_HF_ISO18092_FLAG_NOMOD)) {
+        return;
+    }
 
     uint8_t blknum;
     bool isOK = false;

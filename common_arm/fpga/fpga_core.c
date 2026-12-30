@@ -30,6 +30,14 @@ void FpgaWriteConfWord(uint16_t v) {
     const int current = FpgaGetCurrent();
 #ifdef PM5
     s_fpga_conf_word = v;
+#else
+    // Cleanup must still release ARM resources if configuration failed.
+    // UNKNOWN alone can also mean a deliberate cache reset with a live FPGA.
+    if (current == FPGA_BITSTREAM_UNKNOWN && !Gpio_FPGA_DONE_Read()) {
+        g_hf_field_active = false;
+        g_hf_field_timeout_active = false;
+        return;
+    }
 #endif
 
     // Keep track of whether or not we should be monitoring the HF field timeout
@@ -145,7 +153,8 @@ void switch_off(void) {
     }
 
     FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
-    if (FpgaGetCurrent() == FPGA_BITSTREAM_HF || FpgaGetCurrent() == FPGA_BITSTREAM_HF_15) {
+    const int current = FpgaGetCurrent();
+    if (current == FPGA_BITSTREAM_HF || current == FPGA_BITSTREAM_HF_15 || current == FPGA_BITSTREAM_UNKNOWN) {
         FPGA_SSC_DMA_RX_Disable();
     }
 

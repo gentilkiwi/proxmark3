@@ -42,7 +42,7 @@ void ModInfo(void) {
 void RunMod(void) {
     StandAloneMode();
     Dbprintf(_YELLOW_("HF CRAFTBYTE mode started"));
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_HF)) return;
 
     // the main loop for your standalone mode
     for (;;) {
@@ -67,7 +67,7 @@ void RunMod(void) {
             if (button_pressed != BUTTON_NO_CLICK || data_available())
                 break;
             else if (state == STATE_READ) {
-                iso14443a_setup(FPGA_HF_ISO14443A_READER_MOD);
+                if (!iso14443a_setup_loaded(FPGA_HF_ISO14443A_READER_MOD, ISO14443A_DEFAULT_SETTLE_MS)) goto out;
                 if (iso14443a_select_card(NULL, &card, NULL, true, 0, true) == false) {
                     FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
                     LED_D_OFF();
@@ -88,25 +88,27 @@ void RunMod(void) {
                 }
 
                 Dbprintf("Starting simulation, press " _GREEN_("pm3 button") " to stop and go back to search state.");
+                uint8_t tag_type;
                 if (card.sak == 0x08 && card.atqa[0] == 0x04 && card.atqa[1] == 0) {
                     DbpString("Mifare Classic 1k");
-                    SimulateIso14443aTag(1, flags, card.uid, 0);
+                    tag_type = 1;
                 } else if (card.sak == 0x08 && card.atqa[0] == 0x44 && card.atqa[1] == 0) {
                     DbpString("Mifare Classic 4k ");
-                    SimulateIso14443aTag(8, flags, card.uid, 0);
+                    tag_type = 8;
                 } else if (card.sak == 0x00 && card.atqa[0] == 0x44 && card.atqa[1] == 0) {
                     DbpString("Mifare Ultralight");
-                    SimulateIso14443aTag(2, flags, card.uid, 0);
+                    tag_type = 2;
                 } else if (card.sak == 0x20 && card.atqa[0] == 0x04 && card.atqa[1] == 0x03) {
                     DbpString("Mifare DESFire");
-                    SimulateIso14443aTag(3, flags, card.uid, 0);
+                    tag_type = 3;
                 } else if (card.sak == 0x20 && card.atqa[0] == 0x44 && card.atqa[1] == 0x03) {
                     DbpString("Mifare DESFire Ev1/Plus/JCOP");
-                    SimulateIso14443aTag(3, flags, card.uid, 0);
+                    tag_type = 3;
                 } else {
                     Dbprintf("Unrecognized tag type -- defaulting to Mifare Classic emulation");
-                    SimulateIso14443aTag(1, flags, card.uid, 0);
+                    tag_type = 1;
                 }
+                if (!SimulateIso14443aTag(tag_type, flags, card.uid, 0)) goto out;
 
                 // Go back to search state if user presses pm3-button
                 state = STATE_READ;
@@ -116,6 +118,7 @@ void RunMod(void) {
             break;
     }
 
+out:
     Dbprintf("-=[ exit ]=-");
     LEDsoff();
 }

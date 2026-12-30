@@ -41,9 +41,12 @@
 void ReadThinFilm(void) {
 
     clear_trace();
-    set_tracing(true);
 
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+    if (!iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN)) {
+        reply_ng(CMD_HF_THINFILM_READ, PM3_EIO, NULL, 0);
+        return;
+    }
+    set_tracing(true);
 
     uint8_t len = 0;
     uint8_t *buf = BigBuf_calloc(36);
@@ -73,7 +76,9 @@ int SniffThinFilm(void) {
 
     LEDsoff();
 
-    iso14443a_setup(FPGA_HF_ISO14443A_SNIFFER);
+    if (!iso14443a_setup(FPGA_HF_ISO14443A_SNIFFER)) {
+        return PM3_EIO;
+    }
 
     BigBuf_free();
     BigBuf_Clear_ext(false);
@@ -336,7 +341,10 @@ void SimulateThinFilm(uint8_t *data, size_t len) {
     switch_off(); // disconnect raw
     SpinDelay(20);
 
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_HF)) {
+        reply_ng(CMD_HF_THINFILM_SIMULATE, PM3_EIO, NULL, 0);
+        return;
+    }
 
     // allocate command receive buffer
     BigBuf_free();

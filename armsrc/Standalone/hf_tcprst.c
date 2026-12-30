@@ -67,7 +67,7 @@ void ModInfo(void) {
 void RunMod(void) {
     StandAloneMode();
     DbpString(_YELLOW_(">>") "IKEA Rothult ST25TA Standalone ( tcprst ) Started " _YELLOW_("<<"));
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_HF)) return;
 
     uint8_t stuid[7] = {0x00};
 
@@ -169,7 +169,7 @@ void RunMod(void) {
             LED_D_ON();
             LED_A_ON();
             // Get UID of ST25TA Card to simulate
-            iso14443a_setup(FPGA_HF_ISO14443A_READER_MOD);
+            if (!iso14443a_setup_loaded(FPGA_HF_ISO14443A_READER_MOD, ISO14443A_DEFAULT_SETTLE_MS)) break;
 
             if (iso14443a_select_card(NULL, &card_a_info, NULL, true, 0, false)) {
 
@@ -207,7 +207,7 @@ void RunMod(void) {
             }
 
             // We need to listen to the high-frequency, peak-detected path.
-            iso14443a_setup(FPGA_HF_ISO14443A_TAGSIM_LISTEN);
+            if (!iso14443a_setup_loaded(FPGA_HF_ISO14443A_TAGSIM_LISTEN, ISO14443A_DEFAULT_SETTLE_MS)) break;
 
             int len = 0;              // command length
             int retval = PM3_SUCCESS; // to check emulation status
@@ -318,7 +318,7 @@ void RunMod(void) {
             LED_C_ON();
             LED_D_ON();
 
-            iso14443a_setup(FPGA_HF_ISO14443A_READER_MOD);
+            if (!iso14443a_setup_loaded(FPGA_HF_ISO14443A_READER_MOD, ISO14443A_DEFAULT_SETTLE_MS)) break;
 
             if (iso14443a_select_card(NULL, &card_a_info, NULL, true, 0, false)) {
 
@@ -385,7 +385,7 @@ void RunMod(void) {
             }
 
             // We need to listen to the high-frequency, peak-detected path.
-            iso14443a_setup(FPGA_HF_ISO14443A_TAGSIM_LISTEN);
+            if (!iso14443a_setup_loaded(FPGA_HF_ISO14443A_TAGSIM_LISTEN, ISO14443A_DEFAULT_SETTLE_MS)) break;
 
             int len = 0;              // command length
             int retval = PM3_SUCCESS; // to check emulation status
@@ -490,6 +490,8 @@ void RunMod(void) {
             reply_ng(CMD_HF_MIFARE_SIMULATE, retval, NULL, 0);
         }
     }
+    set_tracing(false);
+    BigBuf_free_keep_EM();
     DbpString(_YELLOW_("[=]") "exiting");
     LEDsoff();
 }

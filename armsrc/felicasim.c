@@ -835,12 +835,13 @@ static void felica_sim_preserve_trace(uint32_t trace_offset) {
 static int felica_sim_standard_loop(const felica_sim_model_header_t *hdr, const uint8_t *model) {
     const uint32_t model_len = hdr->total_len;
     const uint32_t trace_offset = felica_sim_trace_offset(hdr->total_len);
-    if (iso18092_setup_ex(FPGA_HF_ISO18092_FLAG_NOMOD, trace_offset) == false) {
-        return PM3_EMALLOC;
+    int retval = iso18092_setup_ex(FPGA_HF_ISO18092_FLAG_NOMOD, trace_offset);
+    if (retval != PM3_SUCCESS) {
+        return retval;
     }
 
     const felica_sim_model_header_t *validated_hdr = NULL;
-    int retval = felica_sim_validate_model((uint8_t *)model, model_len, &validated_hdr);
+    retval = felica_sim_validate_model((uint8_t *)model, model_len, &validated_hdr);
     if (retval != PM3_SUCCESS) {
         felica_reset_frame_mode();
         return retval;
@@ -924,14 +925,13 @@ void felicasim_standard(const PacketCommandNG *c) {
              * already loaded. Do this before accepting the model upload so a
              * first simulator run cannot wipe the freshly uploaded model.
              */
-#if defined XC3
-            FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
-#else
-            FpgaDownloadAndGo(FPGA_BITSTREAM_HF_FELICA);
-#endif
             felica_sim_model_len = 0;
             felica_sim_model_uploaded = 0;
             felica_sim_model_crc = 0;
+            if (!FpgaDownloadAndGo(FELICA_BITSTREAM)) {
+                reply_ng(CMD_HF_FELICA_SIMULATE, PM3_EIO, NULL, 0);
+                return;
+            }
             BigBuf_free();
             clear_trace();
             reply_ng(CMD_HF_FELICA_SIMULATE, PM3_SUCCESS, NULL, 0);
@@ -947,6 +947,11 @@ void felicasim_standard(const PacketCommandNG *c) {
                     offset > total_len ||
                     chunk_len > total_len - offset) {
                 reply_ng(CMD_HF_FELICA_SIMULATE, PM3_EINVARG, NULL, 0);
+                return;
+            }
+
+            if (FpgaGetCurrent() != FELICA_BITSTREAM) {
+                reply_ng(CMD_HF_FELICA_SIMULATE, PM3_EIO, NULL, 0);
                 return;
             }
 

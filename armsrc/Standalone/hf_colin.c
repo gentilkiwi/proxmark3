@@ -373,10 +373,11 @@ void ModInfo(void) {
 
 void RunMod(void) {
     StandAloneMode();
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_HF)) return;
     Dbprintf(">>  HF Mifare ultra fast sniff/sim/clone  a.k.a VIGIKPWN Started  <<");
 
     // turn off all debugging.
+    const int saved_debug = g_dbglevel;
     g_dbglevel = DBG_NONE;
 
     // add_schema(colin_Schemas, Noralsy, &colin_total_schemas);
@@ -481,7 +482,7 @@ void RunMod(void) {
         DbprintfEx(FLAG_NEWLINE, "[!!] out of memory, aborting");
         cjSetCursLeft();
         SpinOff(0);
-        return;
+        goto cleanup;
     }
 
     int mfKeysCnt = ARRAYLEN(mfKeys);
@@ -532,7 +533,7 @@ failtag:
     DbprintfEx(FLAG_NEWLINE, "\t\t\t[ Waiting For Tag ]");
     vtsend_set_attribute(NULL, 0);
 
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+    if (!iso14443a_setup_loaded(FPGA_HF_ISO14443A_READER_LISTEN, ISO14443A_DEFAULT_SETTLE_MS)) goto out;
     SpinOff(50);
     LED_A_ON();
 
@@ -610,6 +611,7 @@ failtag:
     for (uint8_t type = 0; type < 2 && !err && !trapped; type++) {
         for (int sec = 0; sec < sectorsCnt && !err && !trapped; ++sec) {
             key = cjat91_saMifareChkKeys(sec * 4, type, NULL, size, &keyBlock[0], &key64);
+            if (key == PM3_EIO) goto out;
 
             if (key == -1) {
                 err = 1;
@@ -678,7 +680,7 @@ failtag:
         cjSetCursLeft();
         SpinErr(LED_B, 100, 8);
         SpinOff(100);
-        return;
+        goto cleanup;
     }
 
     // Settings keys to emulator
@@ -701,6 +703,7 @@ failtag:
 
     DbprintfEx(FLAG_NEWLINE, "%s>>%s Filling Emulator <- from A keys...", _XYELLOW_, _XWHITE_);
     filled = e_MifareECardLoad(sectorsCnt, 0);
+    if (filled == PM3_EIO) goto out;
     if (filled != PM3_SUCCESS) {
         cjSetCursLeft();
 
@@ -708,12 +711,13 @@ failtag:
 
         // no trace, no dbg
         filled = e_MifareECardLoad(sectorsCnt, 1);
+        if (filled == PM3_EIO) goto out;
         if (filled != PM3_SUCCESS) {
             cjSetCursLeft();
             DbprintfEx(FLAG_NEWLINE, "FATAL:EML_FALLBACKFILL_B");
             SpinErr(LED_C, 100, 8);
             SpinOff(100);
-            return;
+            goto cleanup;
         }
     }
 
@@ -763,7 +767,7 @@ readysim:
     DbprintfEx(FLAG_NEWLINE, "\n\n\n\n\n\n\n\nn\n\nn\n\n\nflags: %d ( 0x%02x )", flags, flags);
     cjSetCursLeft();
     SpinOff(1000);
-    Mifare1ksim(flags, 0, colin_cjuid, 0, 0);
+    if (!Mifare1ksim(flags, 0, colin_cjuid, 0, 0)) goto out;
     LED_C_OFF();
     SpinOff(50);
     vtsend_cursor_position_restore(NULL);
@@ -785,6 +789,7 @@ readysim:
     WDT_HIT();
 
     // Debunk...
+out:
     cjSetCursLeft();
     cjTabulize();
     vtsend_set_attribute(NULL, 0);
@@ -795,6 +800,10 @@ readysim:
     SpinErr(LED_D, 100, 16);
     SpinDown(75);
     SpinOff(100);
+cleanup:
+    g_dbglevel = saved_debug;
+    BigBuf_free_keep_EM();
+    LEDsoff();
     return;
 }
 
@@ -813,7 +822,7 @@ static int e_MifareECardLoad(uint32_t numofsectors, uint8_t keytype) {
     uint8_t dataoutbuf[16];
     uint8_t dataoutbuf2[16];
 
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+    if (!iso14443a_setup_loaded(FPGA_HF_ISO14443A_READER_LISTEN, ISO14443A_DEFAULT_SETTLE_MS)) return PM3_EIO;
     clear_trace();
     set_tracing(false);
 
@@ -866,7 +875,7 @@ static int e_MifareECardLoad(uint32_t numofsectors, uint8_t keytype) {
 a particular sector. also no tracing no dbg */
 static int cjat91_saMifareChkKeys(uint8_t blockNo, uint8_t keyType, bool clearTrace,
                                   uint8_t keyCount, const uint8_t *datain, uint64_t *key) {
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+    if (!iso14443a_setup_loaded(FPGA_HF_ISO14443A_READER_LISTEN, ISO14443A_DEFAULT_SETTLE_MS)) return PM3_EIO;
     set_tracing(false);
 
     struct Crypto1State mpcs = {0, 0};
@@ -986,7 +995,7 @@ static int saMifareCSetBlock(uint32_t arg0, uint32_t arg1, uint32_t arg2, const 
 
     // reset FPGA and LED
     if (workFlags & MAGIC_INIT) {
-        iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+        if (!iso14443a_setup_loaded(FPGA_HF_ISO14443A_READER_LISTEN, ISO14443A_DEFAULT_SETTLE_MS)) return 0;
         //  clear_trace();
         set_tracing(false);
     }

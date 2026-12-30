@@ -41,7 +41,7 @@ void ModInfo(void) {
 
 void RunMod(void) {
     StandAloneMode();
-    FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_LF)) return;
     Dbprintf(">>  LF HID Read/Clone/Sim a.k.a SamyRun Started  <<");
 
     uint32_t high[OPTS], low[OPTS];
@@ -85,7 +85,7 @@ void RunMod(void) {
 
             // findone, high, low, no ledcontrol (A)
             uint32_t hi = 0, lo = 0;
-            lf_hid_watch(1, &hi, &lo, true);
+            if (lf_hid_watch(1, &hi, &lo, true) == PM3_EIO) break;
             high[selected] = hi;
             low[selected] = lo;
 
@@ -111,7 +111,7 @@ void RunMod(void) {
             Dbprintf("[=] simulating %x | %x%08x", selected, high[selected], low[selected]);
 
             // high, low, no led control(A)  no time limit
-            CmdHIDsimTAGEx(0, high[selected], low[selected], 0, false, -1);
+            if (CmdHIDsimTAGEx(0, high[selected], low[selected], 0, false, -1) == PM3_EIO) break;
 
             DbpString("[=] simulating done");
 
@@ -129,7 +129,7 @@ void RunMod(void) {
             Dbprintf("[=]    cloning %x | %x%08x", selected, high[selected], low[selected]);
 
             // high2, high, low,  no longFMT
-            CopyHIDtoT55x7(0, high[selected], low[selected], 0, false, false, true);
+            if (CopyHIDtoT55x7(0, high[selected], low[selected], 0, false, false, true) == PM3_EIO) break;
 
             DbpString("[=] cloned done");
 

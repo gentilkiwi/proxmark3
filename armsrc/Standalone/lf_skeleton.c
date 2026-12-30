@@ -30,7 +30,7 @@ void ModInfo(void) {
 void RunMod(void) {
     StandAloneMode();
     Dbprintf("[=] LF skeleton code a.k.a Skeleton started");
-    FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_LF)) return;
 
     // the main loop for your standalone mode
     for (;;) {

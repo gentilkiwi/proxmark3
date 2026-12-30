@@ -192,6 +192,9 @@ void SimulateSeos(seos_emulate_req_t *msg) {
     }
 
     // free eventually allocated BigBuf memory but keep Emulator Memory
+    if (!iso14443a_prepare(CMD_HF_SEOS_SIMULATE)) {
+        return;
+    }
     BigBuf_free_keep_EM();
 
     // Allocate the dynamic modulation, created when the reader queries for it
@@ -258,7 +261,9 @@ void SimulateSeos(seos_emulate_req_t *msg) {
     }
 
     // We need to listen to the high-frequency, peak-detected path.
-    iso14443a_setup(FPGA_HF_ISO14443A_TAGSIM_LISTEN);
+    if (!iso14443a_start_tag(CMD_HF_SEOS_SIMULATE)) {
+        return;
+    }
 
     iso14a_set_timeout(201400); // 106 * 19ms default *100?
 

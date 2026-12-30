@@ -1385,9 +1385,8 @@ static bool hitag2_test_auth_attempts(uint8_t *rx, const size_t rxlen, uint8_t *
 }
 
 // Hitag 2 Sniffing
-void hitag_sniff(void) {
-
-    FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
+bool hitag_sniff(void) {
+    if (!hitag_load_fpga(0)) return false;
 
     BigBuf_free();
     BigBuf_Clear_ext(false);
@@ -1398,6 +1397,7 @@ void hitag_sniff(void) {
     FpgaWriteConfWord(FPGA_MAJOR_MODE_LF_EDGE_DETECT  | FPGA_LF_EDGE_DETECT_TOGGLE_MODE);
     FpgaSendCommand(FPGA_CMD_SET_DIVISOR, LF_DIVISOR_125); // 125Khz
     SetAdcMuxFor(ADC_MUXSEL_LOPKD);
+    return true;
 }
 
 
@@ -1514,15 +1514,14 @@ static bool hitag2_sniff_bit(int rb, bool reader_frame, uint8_t *rx, size_t size
     return false;
 }
 
-void SniffHitag2(bool ledcontrol, uint8_t threshold) {
+int SniffHitag2(bool ledcontrol, uint8_t threshold) {
+    if (!hitag_load_fpga(0)) return PM3_EIO;
 
     if (ledcontrol) LED_D_ON();
     hitag_edges_reset();
     g_tx_samples = 0;
     g_tx_bails = 0;
     g_tx_frames = 0;
-
-    FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
 
     // a sniff needs the trace, not emulator memory - leave an eload intact
     BigBuf_free_keep_EM();
@@ -1683,11 +1682,11 @@ void SniffHitag2(bool ledcontrol, uint8_t threshold) {
     // returned zero rows and hung, where the simulator's listen only mode
     // captured 1808 frames off the same exchange.
     //
-    // hitag_setup_fpga() does the bring up in the right order and sets the
+    // hitag_configure_fpga() does the bring up in the right order and sets the
     // threshold after its own conf word write.  Slope mode is what made the
     // simulator's receive work; the level slicing path this used before is the
     // configuration that was measured not to.
-    hitag_setup_fpga(FPGA_LF_EDGE_DETECT_SLOPE, threshold, ledcontrol);
+    hitag_configure_fpga(FPGA_LF_EDGE_DETECT_SLOPE, threshold, ledcontrol);
 
     uint8_t active_threshold = threshold;
     if (threshold == 0) {
@@ -1729,10 +1728,9 @@ void SniffHitag2(bool ledcontrol, uint8_t threshold) {
     auth_table = (uint8_t *)BigBuf_calloc(AUTH_TABLE_LENGTH);
     if (auth_table == NULL) {
         DbpString("Failed to allocate memory");
-        if (ledcontrol) LEDsoff();
-        switch_off();
+        hitag_cleanup(ledcontrol);
         BigBuf_free_keep_EM();
-        return;
+        return PM3_EMALLOC;
     }
 
     // Only for debug, if we want to see the edge timing of the captured frames
@@ -2007,6 +2005,7 @@ void SniffHitag2(bool ledcontrol, uint8_t threshold) {
     StopTimestamp();
     switch_off();
     BigBuf_free_keep_EM();
+    return PM3_SUCCESS;
 }
 
 
@@ -2022,6 +2021,7 @@ void SniffHitag2(bool ledcontrol, uint8_t threshold) {
 
 // Hitag 2 simulation
 void SimulateHitag2(uint8_t threshold, uint16_t twait, uint8_t flags, uint8_t sof, uint8_t duty, bool ledcontrol) {
+    if (!hitag_load_fpga(CMD_LF_HITAG_SIMULATE)) return;
 
     hitag_tag_set_mod_polarity((flags & HITAG_SIM_INVERT) != 0);
     hitag_tag_set_mod_duty(duty);
@@ -2108,8 +2108,6 @@ void SimulateHitag2(uint8_t threshold, uint16_t twait, uint8_t flags, uint8_t so
 
 
     // keep emulator memory, that is where eload put the tag content.
-    // hitag_setup_fpga() below loads the LF bitstream with the EM-preserving
-    // variant and clears the trace, so nothing here may wipe BigBuf wholesale.
     BigBuf_free_keep_EM();
     BigBuf_Clear_keep_EM();
 
@@ -2180,7 +2178,7 @@ void SimulateHitag2(uint8_t threshold, uint16_t twait, uint8_t flags, uint8_t so
     //     `FPGA_CMD_SET_CONFREG:
     //         if (shift_reg[8:6] == `FPGA_MAJOR_MODE_LF_EDGE_DETECT)
     //             lf_ed_threshold <= 127;   // default threshold
-    // hitag_setup_fpga() sets the threshold straight after its own conf word
+    // hitag_configure_fpga() sets the threshold straight after its own conf word
     // write, so repeating that write here threw the setting away and -t had no
     // measurable effect at any value.
     // Hold the envelope follower across our own answer.
@@ -2198,8 +2196,8 @@ void SimulateHitag2(uint8_t threshold, uint16_t twait, uint8_t flags, uint8_t so
     // works and takes the self-interference out of the reference.  The hold is
     // retriggerable and releases about 340 us after our last transition, which
     // is inside t_WAIT2 either way.
-    hitag_setup_fpga(weak | sensitive | slope | FPGA_LF_EDGE_DETECT_HOLD_TRACKER,
-                     threshold, ledcontrol);
+    hitag_configure_fpga(weak | sensitive | slope | FPGA_LF_EDGE_DETECT_HOLD_TRACKER,
+                         threshold, ledcontrol);
     uint8_t active_threshold = threshold;
 
     // Slope mode is not auto-tuned.
@@ -2220,7 +2218,7 @@ void SimulateHitag2(uint8_t threshold, uint16_t twait, uint8_t flags, uint8_t so
         DBG Dbprintf("Edge detect threshold auto-tuned to %u", tuned);
     }
 
-    // hitag_setup_fpga() uses gpio_fpga_mod_only_setup(), which claims SSC_DOUT
+    // hitag_configure_fpga() uses gpio_fpga_mod_only_setup(), which claims SSC_DOUT
     // but leaves SSC_CLK with the SSC peripheral.  SimulateTagLowFrequency(),
     // the LF tag simulator that is known to work on this hardware, claims both
     // via gpio_fpga_mod_feedback_setup() so the peripheral cannot drive the pin
@@ -3265,6 +3263,17 @@ static uint8_t g_ht2_per[16];
 static uint32_t g_ht2_per_n;
 static void ht2_normalise_head(uint8_t *nrz_samples, size_t *nrzs);
 
+static bool hitag_reader_init(uint16_t cmd, bool ledcontrol) {
+    if (!lf_init(LF_ADC_READER, LF_ADC_WAV_REVERSED, ledcontrol)) {
+        set_tracing(false);
+        if (ledcontrol) LEDsoff();
+        BigBuf_free();
+        reply_ng(cmd, PM3_EIO, NULL, 0);
+        return false;
+    }
+    return true;
+}
+
 void ReaderHitag(const lf_hitag_data_t *payload, bool ledcontrol) {
     uint32_t d_norx = 0, d_nodec = 0;
     uint16_t d_lastn = 0;
@@ -3423,7 +3432,7 @@ void ReaderHitag(const lf_hitag_data_t *payload, bool ledcontrol) {
     }
 
     // init as reader
-    lf_init(LF_ADC_READER, LF_ADC_WAV_REVERSED, ledcontrol);
+    if (!hitag_reader_init(CMD_LF_HITAG_READER, ledcontrol)) return;
 
     // The timestamp counter has to be running before anything reads TIMESTAMP.
     // Only the sniffer and the simulator ever started it, so in the reader every
@@ -3738,7 +3747,7 @@ void WriterHitag(const lf_hitag_data_t *payload, bool ledcontrol) {
     hitag2_init();
 
     // init as reader
-    lf_init(LF_ADC_READER, LF_ADC_WAV_REVERSED, ledcontrol);
+    if (!hitag_reader_init(CMD_LF_HITAG2_WRITE, ledcontrol)) return;
 
     // The timestamp counter has to be running before anything reads TIMESTAMP.
     // Only the sniffer and the simulator ever started it, so in the reader every
@@ -4493,7 +4502,10 @@ int ht2_read_uid(uint8_t *uid, bool ledcontrol, bool send_answer, bool keep_fiel
     hitag2_init();
 
     // init as reader
-    lf_init(LF_ADC_READER, LF_ADC_WAV_REVERSED, true);
+    if (!lf_init(LF_ADC_READER, LF_ADC_WAV_REVERSED, true)) {
+        if (send_answer) reply_ng(CMD_LF_HITAG_READER, PM3_EIO, NULL, 0);
+        return PM3_EIO;
+    }
 
     FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
 

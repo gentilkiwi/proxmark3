@@ -286,9 +286,11 @@ static int init_card(uint8_t cardtype, legic_card_select_t *p_card) {
     return PM3_SUCCESS;
 }
 
-static void init_reader(void) {
+static bool init_reader(void) {
     // configure FPGA
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_HF)) {
+        return false;
+    }
     hf_field_claim(FPGA_MAJOR_MODE_HF_READER);
     FpgaWriteConfWord(FPGA_MAJOR_MODE_HF_READER | FPGA_HF_READER_SUBCARRIER_212_KHZ | FPGA_HF_READER_MODE_RECEIVE_IQ);
     SetAdcMuxFor(ADC_MUXSEL_HIPKD);
@@ -316,6 +318,7 @@ static void init_reader(void) {
 
     // start us timer
     StartTicks();
+    return true;
 }
 
 // Setup reader to card connection
@@ -420,7 +423,10 @@ legic_card_select_t *getLegicCardInfo(void) {
 
 void LegicRfInfo(void) {
     // configure ARM and FPGA
-    init_reader();
+    if (!init_reader()) {
+        reply_ng(CMD_HF_LEGIC_INFO, PM3_EIO, NULL, 0);
+        return;
+    }
 
     // establish shared secret and detect card type
     uint8_t card_type = setup_phase(0x01);
@@ -460,7 +466,9 @@ int LegicRfReaderEx(uint16_t offset, uint16_t len, uint8_t iv) {
     int res = PM3_SUCCESS;
 
     // configure ARM and FPGA
-    init_reader();
+    if (!init_reader()) {
+        return PM3_EIO;
+    }
 
     // establish shared secret and detect card type
     uint8_t card_type = setup_phase(iv);
@@ -497,7 +505,10 @@ OUT:
 
 void LegicRfReader(uint16_t offset, uint16_t len, uint8_t iv) {
     // configure ARM and FPGA
-    init_reader();
+    if (!init_reader()) {
+        reply_ng(CMD_HF_LEGIC_READER, PM3_EIO, NULL, 0);
+        return;
+    }
 
     // establish shared secret and detect card type
     uint8_t card_type = setup_phase(iv);
@@ -536,7 +547,10 @@ OUT:
 
 void LegicRfWriter(uint16_t offset, uint16_t len, uint8_t iv, const uint8_t *data) {
     // configure ARM and FPGA
-    init_reader();
+    if (!init_reader()) {
+        reply_ng(CMD_HF_LEGIC_WRITER, PM3_EIO, NULL, 0);
+        return;
+    }
 
     // uid is not writeable
     if (offset <= WRITE_LOWERLIMIT) {

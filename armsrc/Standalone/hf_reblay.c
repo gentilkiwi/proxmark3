@@ -77,7 +77,7 @@ void RunMod() {
     DbpString("");
     Dbprintf(_YELLOW_(">>> ")  " Relaying ISO/14443A data over Bluetooth a.k.a. reblay Started " _YELLOW_("<<<"));
     DbpString("");
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_HF)) return;
 
 
 
@@ -187,7 +187,7 @@ void RunMod() {
             clear_trace();
             set_tracing(true);
 
-            iso14443a_setup(FPGA_HF_ISO14443A_READER_MOD);
+            if (!iso14443a_setup_loaded(FPGA_HF_ISO14443A_READER_MOD, ISO14443A_DEFAULT_SETTLE_MS)) break;
             if (iso14443a_select_card(NULL, &card_a_info, NULL, true, 0, false)) {
 
                 LED_B_ON();
@@ -301,7 +301,7 @@ void RunMod() {
             dynamic_response_info.modulation = dynamic_modulation_buffer;
 
             // We need to listen to the high-frequency, peak-detected path.
-            iso14443a_setup(FPGA_HF_ISO14443A_TAGSIM_LISTEN);
+            if (!iso14443a_setup_loaded(FPGA_HF_ISO14443A_TAGSIM_LISTEN, ISO14443A_DEFAULT_SETTLE_MS)) break;
 
             // Command length
             int len = 0;
@@ -450,6 +450,8 @@ void RunMod() {
             reply_ng(CMD_HF_MIFARE_SIMULATE, retval, NULL, 0);
         }
     }
+    set_tracing(false);
+    BigBuf_free_keep_EM();
     DbpString("Exit standalone mode!");
     DbpString("");
     SpinErr(15, 200, 3);

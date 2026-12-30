@@ -137,7 +137,7 @@ void RunMod(void) {
     DbpString("");
     DbpString(_YELLOW_(">>>") " Reading VISA cards & Emulating a VISA MSD Transaction a.k.a. MSDSal Started " _YELLOW_("<<<"));
     DbpString("");
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_HF)) return;
 
     // free eventually allocated BigBuf memory but keep Emulator Memory
     // also sets HIGH pointer of BigBuf enabling us to malloc w/o fiddling w the reserved emulator memory
@@ -300,7 +300,7 @@ void RunMod(void) {
                 LED_C_ON();
             }
 
-            iso14443a_setup(FPGA_HF_ISO14443A_READER_MOD);
+            if (!iso14443a_setup_loaded(FPGA_HF_ISO14443A_READER_MOD, ISO14443A_DEFAULT_SETTLE_MS)) break;
 
             if (iso14443a_select_card(NULL, &card_a_info, NULL, true, 0, false)) {
 
@@ -395,7 +395,7 @@ void RunMod(void) {
             }
 
             // We need to listen to the high-frequency, peak-detected path.
-            iso14443a_setup(FPGA_HF_ISO14443A_TAGSIM_LISTEN);
+            if (!iso14443a_setup_loaded(FPGA_HF_ISO14443A_TAGSIM_LISTEN, ISO14443A_DEFAULT_SETTLE_MS)) break;
 
             // command length
             int len = 0;
@@ -565,6 +565,8 @@ void RunMod(void) {
             reply_ng(CMD_HF_MIFARE_SIMULATE, retval, NULL, 0);
         }
     }
+    set_tracing(false);
+    BigBuf_free_keep_EM();
     DbpString("Exit standalone mode!");
     DbpString("");
     SpinErr(15, 200, 3);

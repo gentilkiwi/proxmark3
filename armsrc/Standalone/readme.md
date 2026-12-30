@@ -115,7 +115,7 @@ void RunMod(void) {
     StandAloneMode();
 
     // Do you target LF or HF?
-    FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_LF)) return;
 
     // main loop
     for (;;) {

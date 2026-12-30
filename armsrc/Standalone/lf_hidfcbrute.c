@@ -72,8 +72,7 @@ void ModInfo(void) {
 }
 
 void RunMod(void) {
-    FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
-    LFSetupFPGAForADC(LF_DIVISOR_125, true);
+    if (!LFSetupFPGAForADC(LF_DIVISOR_125, true)) return;
     BigBuf_Clear();
     StandAloneMode();
     WDT_HIT();
@@ -83,7 +82,7 @@ void RunMod(void) {
     LED_B_ON();
     LED_C_ON();
 
-    rdv40_spiffs_lazy_mount();
+    int mounted = rdv40_spiffs_lazy_mount();
     // Buffer for writing to log
     uint8_t entry[81];
     memset(entry, 0, sizeof(entry));
@@ -155,7 +154,10 @@ void RunMod(void) {
         LED_A_ON();
         LED_D_ON();
         StartTicks();
-        CmdHIDsimTAGEx(0, high, low, 0, 1, 40000);
+        if (CmdHIDsimTAGEx(0, high, low, 0, 1, 40000) == PM3_EIO) {
+            StopTicks();
+            break;
+        }
         LED_D_OFF();
         StartTicks();
         WaitMS(50);
@@ -163,6 +165,7 @@ void RunMod(void) {
         LED_A_OFF();
     }
 
+    rdv40_spiffs_lazy_mount_rollback(mounted);
     LEDsoff();
 }
 

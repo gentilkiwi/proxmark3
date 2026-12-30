@@ -113,7 +113,7 @@ void ModInfo(void) {
 
 void RunMod(void) {
     StandAloneMode();
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_HF)) return;
     Dbprintf("[=] >>  HF Legic Prime Read/Simulate Started  <<");
     DbpString("[=] press and HOLD button to exit standalone mode");
 
@@ -148,6 +148,7 @@ void RunMod(void) {
         LEDsoff();
 
         //simulate if read successfully
+        if (read_success == PM3_EIO) break;
         if (read_success != PM3_ESOFT) {
 
             legic_card_select_t *p_card;
@@ -174,7 +175,7 @@ void RunMod(void) {
             }
 
             // The read data is migrated to a MIM1024 card
-            LegicRfSimulate(ct, false);
+            if (LegicRfSimulate(ct, false) == PM3_EIO) break;
         }
     }
 
@@ -182,5 +183,5 @@ void RunMod(void) {
 #ifdef WITH_FLASH
     DownloadLogInstructions();
 #endif
-    FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
+    switch_off();
 }

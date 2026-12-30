@@ -108,8 +108,8 @@ void RunMod(void) {
     StandAloneMode();
     Dbprintf("[=] " MODULE_LONG_NAME " -- started");
 
+    if (ret == PM3_SUCCESS && !FpgaDownloadAndGo(FPGA_BITSTREAM_LF)) ret = PM3_EIO;
     if (ret == PM3_SUCCESS) {
-        FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
         WAIT_BUTTON_RELEASED();
         while ((mask & (1 << slot)) == 0) {
             slot = (slot + 1) % NEDAP_STANDALONE_SLOTS;

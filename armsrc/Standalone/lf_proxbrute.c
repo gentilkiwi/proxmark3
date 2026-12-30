@@ -34,7 +34,7 @@ void ModInfo(void) {
 void RunMod(void) {
     StandAloneMode();
     Dbprintf(">>  LF HID proxII bruteforce a.k.a ProxBrute Started ( Brad Antoniewicz ) <<");
-    FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_LF)) return;
 
     uint32_t high, low;
 
@@ -65,7 +65,7 @@ void RunMod(void) {
             DbpString("[=] starting recording");
 
             // findone, high, low
-            lf_hid_watch(1, &high, &low, true);
+            if (lf_hid_watch(1, &high, &low, true) == PM3_EIO) goto out;
 
             Dbprintf("[=]   recorded | %x%08x", high, low);
 
@@ -109,7 +109,7 @@ void RunMod(void) {
                 Dbprintf("[=] trying Facility = %08x ID %08x", high, i);
 
                 // high, i, ledcontrol,  timelimit 20000
-                CmdHIDsimTAGEx(0, high, i, 0, false, 20000);
+                if (CmdHIDsimTAGEx(0, high, i, 0, false, 20000) == PM3_EIO) goto out;
 
                 SpinDelay(100);
             }
@@ -120,6 +120,7 @@ void RunMod(void) {
         }
     }
 
+out:
     SpinErr((LED_A | LED_B | LED_C | LED_D), 250, 5);
     DbpString("[=] You can take the shell back :) ...");
     LEDsoff();

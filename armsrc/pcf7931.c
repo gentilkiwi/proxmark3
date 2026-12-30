@@ -261,9 +261,9 @@ static size_t DecodePCF7931(uint8_t *outBlocks, uint32_t *outStarts, size_t max_
     return num_blocks;
 }
 
-size_t DemodPCF7931(uint8_t *outBlocks, uint32_t *outStarts, size_t max_blocks, bool ledcontrol) {
+static size_t DemodPCF7931(uint8_t *outBlocks, uint32_t *outStarts, size_t max_blocks, bool ledcontrol) {
     BigBuf_Clear_keep_EM();
-    LFSetupFPGAForADC(LF_DIVISOR_125, true);
+    LFConfigureADC(LF_DIVISOR_125, true);
     // returns bits, 8 per sample
     uint32_t len = DoAcquisition(DECIMATION, 8, 0, 0, false, PCF7931_CAPTURE_SAMPLES, 0, 0, ledcontrol) >> 3;
     return DecodePCF7931(outBlocks, outStarts, max_blocks, len);
@@ -310,6 +310,10 @@ bool IsBlock1PCF7931(const uint8_t *block) {
 }
 
 void ReadPCF7931(bool ledcontrol) {
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_LF)) {
+        reply_ng(CMD_LF_PCF7931_READ, PM3_EIO, NULL, 0);
+        return;
+    }
 
     uint8_t maxBlocks = 8;   // readable blocks
     int found_blocks = 0; // successfully read blocks
@@ -648,6 +652,10 @@ void WritePCF7931(
     uint8_t address, uint8_t byte, uint8_t data,
     bool ledcontrol) {
 
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_LF)) {
+        reply_ng(CMD_LF_PCF7931_WRITE, PM3_EIO, NULL, 0);
+        return;
+    }
     if (g_dbglevel >= DBG_INFO) {
         Dbprintf("Initialization delay : %d us", init_delay);
         Dbprintf("Offsets : %d us on the low pulses width, %d us on the low pulses positions", offsetPulseWidth, offsetPulsePosition);
@@ -689,11 +697,15 @@ static void WaitUntilPCF7931(uint32_t *elapsed, uint16_t *last, uint32_t target)
     }
 }
 
-void SendCmdPCF7931(uint32_t *tab, bool ledcontrol) {
+bool SendCmdPCF7931(uint32_t *tab, bool ledcontrol) {
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_LF)) {
+        return false;
+    }
     SendFramePCF7931(tab, ledcontrol);
     FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
     SpinDelay(200);
     StopPrecisionCounter();
+    return true;
 }
 
 // send the frame and leave the field on
@@ -703,8 +715,6 @@ static void SendFramePCF7931(uint32_t *tab, bool ledcontrol) {
     if (g_dbglevel >= DBG_INFO) {
         Dbprintf("Sending data frame...");
     }
-
-    FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
 
     // init_delay is counted from tag power-up, make sure it was reset
     FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);

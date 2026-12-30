@@ -77,8 +77,12 @@ void MifareDesfireGetInformation(void) {
         CID == 0x00 first card?
     */
     clear_trace();
+    if (!iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN)) {
+        LEDsoff();
+        reply_ng(CMD_HF_DESFIRE_INFO, PM3_EIO, NULL, 0);
+        return;
+    }
     set_tracing(true);
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
 
     // reset the pcb_blocknum,
     pcb_blocknum = 0;

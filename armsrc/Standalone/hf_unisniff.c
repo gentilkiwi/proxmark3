@@ -198,14 +198,7 @@ void RunMod(void) {
 
 #ifdef WITH_FLASH
     uint8_t save_mode = HF_UNISNIFF_SAVE_MODE;
-    rdv40_spiffs_lazy_mount();
-    // Allocate memory now for buffer for filename to save to.  Who knows what'll be
-    // available after filling the trace buffer.
-    char *filename = (char *)BigBuf_calloc(64);
-    if (filename == NULL) {
-        Dbprintf("Failed to allocate memory");
-        return;
-    }
+    int mounted = rdv40_spiffs_lazy_mount();
     // Read the config file.  Size is limited to defined value so as not to consume
     // stupid amounts of stack
     if (exists_in_spiffs(HF_UNISNIFF_CONFIG)) {
@@ -289,10 +282,7 @@ void RunMod(void) {
         for (;;) {
 
             WDT_HIT();
-            if (data_available()) {
-                BigBuf_free();
-                return;
-            }
+            if (data_available()) goto abort;
 
             if (GetTickCount() & 0x80) {
                 LED(sniff_protocol + 1, 0);
@@ -339,20 +329,20 @@ void RunMod(void) {
 
     switch (sniff_protocol) {
         case HF_UNISNIFF_PROTO_14A:
-            SniffIso14443a(0);
+            if (SniffIso14443a(0) != PM3_SUCCESS) goto abort;
             break;
         case HF_UNISNIFF_PROTO_14B:
-            SniffIso14443b();
+            if (SniffIso14443b() != PM3_SUCCESS) goto abort;
             break;
         case HF_UNISNIFF_PROTO_15:
-            SniffIso15693(0, NULL, false);
+            if (SniffIso15693(0, NULL, false) != PM3_SUCCESS) goto abort;
             break;
         case HF_UNISNIFF_PROTO_ICLASS:
-            SniffIso15693(0, NULL, true);
+            if (SniffIso15693(0, NULL, true) != PM3_SUCCESS) goto abort;
             break;
         case HF_UNISNIFF_PROTO_FELICA:
 #ifdef WITH_FELICA
-            felica_sniff(0);
+            if (!felica_sniff(0)) goto abort;
             break;
 #else
             Dbprintf("FeliCa support not compiled in");
@@ -360,9 +350,7 @@ void RunMod(void) {
 #endif // WITH_FELICA
         default:
             Dbprintf("No protocol selected, exiting...");
-            BigBuf_free();
-            LEDsoff();
-            return;
+            goto abort;
     }
 
     Dbprintf("Stopped sniffing");
@@ -385,6 +373,8 @@ void RunMod(void) {
     } else {
         Dbprintf("Trace length... %u bytes", trace_len);
 
+        // FPGA loading and sniffing both reuse BigBuf. Keep the filename off the trace.
+        char filename[64];
         uint8_t *trace_buffer = BigBuf_get_addr();
 
         sprintf(filename, "%s_%s%s", HF_UNISNIFF_LOGFILE, protocols[sniff_protocol], HF_UNISNIFF_LOGEXT);
@@ -428,7 +418,7 @@ void RunMod(void) {
     }
 
     LED_D_ON();
-    rdv40_spiffs_lazy_unmount();
+    rdv40_spiffs_lazy_mount_rollback(mounted);
     LED_D_OFF();
 
     SpinErr(LED_A, 200, 5);
@@ -437,5 +427,13 @@ void RunMod(void) {
 #endif
 
     Dbprintf("-=[ exit ]=-");
+    LEDsoff();
+    return;
+
+abort:
+#ifdef WITH_FLASH
+    rdv40_spiffs_lazy_mount_rollback(mounted);
+#endif
+    BigBuf_free();
     LEDsoff();
 }

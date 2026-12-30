@@ -158,7 +158,7 @@ static bool ReadFlash(void) {
 }
 #endif
 
-static void Wipe(void) {
+static bool Wipe(void) {
     DbpString("Wipe mode");
     LEDsoff();
 
@@ -167,29 +167,25 @@ static void Wipe(void) {
         LED_B_ON();
         LED_C_ON();
         LED_D_ON();
-        copy_em410x_to_t55xx(LF_RWSB_T55XX_TYPE
-                             , LF_CLOCK
-                             , (uint32_t) 0
-                             , (uint32_t) 0
-                             , false
-                            );
+        if (copy_em410x_to_t55xx(LF_RWSB_T55XX_TYPE, LF_CLOCK,
+                                 (uint32_t) 0, (uint32_t) 0, false) == PM3_EIO) return false;
         SpinDelay(60);
         LEDsoff();
         LED_D_ON();
 
         int b = BUTTON_HELD(100);
         if (b != BUTTON_NO_CLICK || data_available())
-            return;
+            return true;
 
         SpinDelay(100);
 
         b = BUTTON_HELD(100);
         if (b != BUTTON_NO_CLICK || data_available())
-            return;
+            return true;
     }
 }
 
-static void Read(void) {
+static bool Read(void) {
     mode = 0;
 
     while (low2 == 0 || mode == 0) {
@@ -199,7 +195,7 @@ static void Read(void) {
 
         low2 = 0;
         high2 = 0;
-        lf_em410x_watch(1, &high2, &low2, false);
+        if (lf_em410x_watch(1, &high2, &low2, false) == PM3_EIO) return false;
 
         if (low2 != 0) {
             LED_B_ON();
@@ -217,31 +213,32 @@ static void Read(void) {
             LED_D_ON();
             SpinDelay(50);
             LEDsoff();
-            return;
+            return true;
         }
 
         if (data_available())
-            return;
+            return true;
 
         int b = BUTTON_CLICKED(1000);
 
         if ((b == BUTTON_SINGLE_CLICK || b == BUTTON_HOLD) && low != 0) {
             mode = 1;
-            return;
+            return true;
         }
 
         if (b == BUTTON_DOUBLE_CLICK) {
-            Wipe();
+            if (!Wipe()) return false;
 
             if (low != 0) {
                 mode = 1;
-                return;
+                return true;
             }
         }
     }
+    return true;
 }
 
-static void Validate(void) {
+static bool Validate(void) {
     DbpString("Validate");
     LEDsoff();
     LED_C_ON();
@@ -250,7 +247,7 @@ static void Validate(void) {
         low2 = 0;
         high2 = 0;
 
-        lf_em410x_watch(1, &high2, &low2, false);
+        if (lf_em410x_watch(1, &high2, &low2, false) == PM3_EIO) return false;
 
         if (low == low2 && high == high2) {
             LED_C_OFF();
@@ -262,7 +259,7 @@ static void Validate(void) {
                 SpinDelay(150);
             }
 
-            return;
+            return true;
         } else if (low2 != 0 || high2 != 0) {
             LEDsoff();
             for (int i = 0; i < 3; i++) {
@@ -275,26 +272,22 @@ static void Validate(void) {
                 SpinDelay(150);
             }
 
-            return;
+            return true;
         } else
             SpinDelay(200);
 
         int b = BUTTON_HELD(200);
         if (b != BUTTON_NO_CLICK || data_available())
-            return;
+            return true;
     }
 }
 
-static void Write(void) {
+static bool Write(void) {
     DbpString("Write");
     LED_A_ON();
     LED_B_ON();
-    copy_em410x_to_t55xx(LF_RWSB_T55XX_TYPE
-                         , LF_CLOCK
-                         , (uint32_t)(low >> 32)
-                         , (uint32_t)(low & 0xffffffff)
-                         , false
-                        );
+    if (copy_em410x_to_t55xx(LF_RWSB_T55XX_TYPE, LF_CLOCK,
+                             (uint32_t)(low >> 32), (uint32_t)(low & 0xffffffff), false) == PM3_EIO) return false;
     SpinDelay(75);
     LEDsoff();
 
@@ -306,9 +299,10 @@ static void Write(void) {
         LED_B_OFF();
         SpinDelay(75);
     }
+    return true;
 }
 
-static void Emulate(void) {
+static bool Emulate(void) {
     DbpString("Emulate");
     LEDsoff();
 
@@ -326,7 +320,7 @@ static void Emulate(void) {
     int b = BUTTON_CLICKED(800);
 
     if (b == BUTTON_NO_CLICK)
-        return;
+        return true;
 
     for (;;) {
         int bx = BUTTON_HELD(50);
@@ -336,36 +330,35 @@ static void Emulate(void) {
     }
 
     if (b == BUTTON_SINGLE_CLICK)
-        Write();
+        return Write();
     else if (b == BUTTON_HOLD)
         mode = 0;
     else if (b == BUTTON_DOUBLE_CLICK)
-        Validate();
+        return Validate();
+    return true;
 }
 
 void RunMod() {
     StandAloneMode();
     LEDsoff();
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_LF)) return;
     LED_D_ON();
-    FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
     WDT_HIT();
 
+    mode = 0;
 #ifdef WITH_FLASH
-    if (ReadFlash())
-        mode = 1;
-    else Read();
-#else
-    Read();
+    if (ReadFlash()) mode = 1;
 #endif
+    if (mode == 0 && !Read()) goto out;
 
     for (;;) {
         WDT_HIT();
         LEDsoff();
 
-        if (data_available()) return;
-
-        if (mode == 0)
-            Read();
-        else Emulate();
+        if (data_available()) break;
+        bool ok = mode == 0 ? Read() : Emulate();
+        if (!ok) break;
     }
+out:
+    LEDsoff();
 }

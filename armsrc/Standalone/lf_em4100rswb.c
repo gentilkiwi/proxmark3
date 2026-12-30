@@ -269,7 +269,7 @@ static int ExecuteMode(int mode, int slot) {
         //default first mode is simulate
         case LF_RWSB_MODE_READ:
             Dbprintf("[=] >>  Read mode started  <<");
-            lf_em410x_watch(1, &em4100rswb_high[slot], &em4100rswb_low[slot], true);
+            if (lf_em410x_watch(1, &em4100rswb_high[slot], &em4100rswb_low[slot], true) == PM3_EIO) return PM3_EIO;
             LED_Update(mode, slot);
             Dbprintf("[=] >>  Tag found. Saving. <<");
             FlashLEDs(100, 5);
@@ -285,12 +285,8 @@ static int ExecuteMode(int mode, int slot) {
             return LF_RWSB_UNKNOWN_RESULT;
         case LF_RWSB_MODE_WRITE:
             Dbprintf("[!!] >>  Write mode started  <<");
-            copy_em410x_to_t55xx(LF_RWSB_T55XX_TYPE
-                                 , LF_CLOCK
-                                 , (uint32_t)(em4100rswb_low[slot] >> 32)
-                                 , (uint32_t)(em4100rswb_low[slot] & 0xffffffff)
-                                 , true
-                                );
+            if (copy_em410x_to_t55xx(LF_RWSB_T55XX_TYPE, LF_CLOCK,
+                                     (uint32_t)(em4100rswb_low[slot] >> 32), (uint32_t)(em4100rswb_low[slot] & 0xffffffff), true) == PM3_EIO) return PM3_EIO;
             return LF_RWSB_UNKNOWN_RESULT;
         case LF_RWSB_MODE_BRUTE:
             Dbprintf("[=] >>  Bruteforce mode started  <<");
@@ -301,7 +297,7 @@ static int ExecuteMode(int mode, int slot) {
 
 static int SwitchMode(int mode, int slot) {
     WDT_HIT();
-    ExecuteMode(mode, slot);
+    if (ExecuteMode(mode, slot) == PM3_EIO) return PM3_EIO;
 
     if (mode == LF_RWSB_MODE_READ) {
         //After read mode we need to switch to sim mode automatically
@@ -319,7 +315,7 @@ static int SwitchMode(int mode, int slot) {
 
 void RunMod() {
     StandAloneMode();
-    FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_LF)) return;
     Dbprintf("[=] >>  LF EM4100 read/write/clone/brute started  <<");
     int slots_count = 4;
     int mode_count = 4;
@@ -328,7 +324,7 @@ void RunMod() {
     int slot = 0;
     mode = SwitchMode(mode, slot);
 
-    for (;;) {
+    while (mode != PM3_EIO) {
         WDT_HIT();
         if (data_available()) break;
 
@@ -354,4 +350,5 @@ void RunMod() {
             mode = SwitchMode(mode, slot);
         }
     }
+    LEDsoff();
 }

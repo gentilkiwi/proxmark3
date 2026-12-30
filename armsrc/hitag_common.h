@@ -67,7 +67,10 @@
 #define TIMESTAMP GetTimestamp()
 
 // Common hitag functions
-void hitag_setup_fpga(uint16_t conf, uint8_t threshold, bool ledcontrol);
+// Load once before touching emulator memory or starting any timed exchange.
+// Pass cmd = 0 if the caller owns the error reply.
+bool hitag_load_fpga(uint16_t cmd);
+void hitag_configure_fpga(uint16_t conf, uint8_t threshold, bool ledcontrol);
 void hitag_cleanup(bool ledcontrol);
 void hitag_reader_send_frame(const uint8_t *frame, size_t frame_len, bool ledcontrol, bool send_sof);
 void hitag_reader_receive_frame(uint8_t *rx, size_t sizeofrx, size_t *rxlen, uint32_t *resptime, bool ledcontrol, hitag_mod_t modulation,

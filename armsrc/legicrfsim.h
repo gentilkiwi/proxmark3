@@ -21,6 +21,6 @@
 
 #include "common.h"
 
-void LegicRfSimulate(uint8_t tagtype, bool send_reply);
+int LegicRfSimulate(uint8_t tagtype, bool send_reply);
 
 #endif /* __LEGICRFSIM_H */

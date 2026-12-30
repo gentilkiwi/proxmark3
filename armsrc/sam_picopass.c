@@ -704,7 +704,10 @@ int sam_picopass_get_pacs(PacketCommandNG *c) {
             uint32_t eof_time = 0;
 
             // implicit StartSspClk() happens here
-            Iso15693InitReader();
+            if (!Iso15693InitReader()) {
+                res = PM3_EIO;
+                goto reply_error;
+            }
             if (select_iclass_tag(&card_a_info, false, &eof_time, shallow_mod) == false) {
                 goto err;
             }
@@ -732,6 +735,7 @@ int sam_picopass_get_pacs(PacketCommandNG *c) {
 
 err:
     res = PM3_ENOPACS;
+reply_error:
     reply_ng(CMD_HF_SAM_PICOPASS, res, NULL, 0);
     goto off;
 
@@ -739,7 +743,7 @@ out:
     sam_reply_pacs(CMD_HF_SAM_PICOPASS, ext_reply && (cmd_len == 0) && (breakOnNrMac == false) && (info == false), sam_response, sam_response_len);
 
 off:
-    if (disconnectAfter) {
+    if (disconnectAfter || res == PM3_EIO) {
         switch_off();
     }
     set_tracing(false);

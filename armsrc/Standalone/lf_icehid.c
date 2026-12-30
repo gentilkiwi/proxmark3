@@ -334,8 +334,7 @@ void ModInfo(void) {
 
 void RunMod(void) {
 
-    FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
-    LFSetupFPGAForADC(LF_DIVISOR_125, true);
+    if (!LFSetupFPGAForADC(LF_DIVISOR_125, true)) return;
     BigBuf_Clear();
 
     StandAloneMode();

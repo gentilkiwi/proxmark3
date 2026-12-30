@@ -52,6 +52,7 @@
 #include "appmain.h"
 #include "fpga_loader.h"
 #include "util.h"
+#include "commonutil.h"
 #include "dbprint.h"
 #include "ticks_apis.h"
 
@@ -107,32 +108,39 @@ static void hf15_blink(uint8_t leds, uint8_t flashes) {
     SpinErr(leds, HF15_BLINK_MS, flashes * 2);
 }
 
-// re-read the UID up to 5 times, true when it matches uid
-static bool hf15_verify_uid(const uint8_t *uid, iso15_card_select_t *out, const char *ver) {
+// A missing tag has uidlen == 0. Only driver errors abort the session.
+static int hf15_read_card(iso15_card_select_t *card) {
+    if (!Iso15693InitReader()) return PM3_EIO;
+    memset(card, 0, sizeof(*card));
+    int status = ReaderIso15693(card);
+    return status == PM3_EIO || status == PM3_EMALLOC ? status : PM3_SUCCESS;
+}
+
+// Re-read up to five times, keeping transport errors distinct from a UID mismatch.
+static int hf15_verify_uid(const uint8_t *uid, iso15_card_select_t *out, uint8_t ver) {
 
     SpinDelay(300); // brief pause for tag to settle after UID write
 
     // Retry read up to 5 times to get a valid response from the tag
-    Dbprintf("Reading to check if %s write was successful", ver);
+    Dbprintf("Reading to check if v%u write was successful", ver);
     memset(out, 0, sizeof(*out));
     for (int retry = 0; retry < 5 && out->uidlen == 0; retry++) {
-        Iso15693InitReader();
-        memset(out, 0, sizeof(*out));
-        ReaderIso15693(out);
+        int status = hf15_read_card(out);
+        if (status != PM3_SUCCESS) return status;
         if (out->uidlen == 0) SpinDelay(300);
     }
 
     if (out->uidlen == 0) {
-        Dbprintf("Warning: Tag did not respond after %s write!", ver);
-        return false;
+        Dbprintf("Warning: Tag did not respond after v%u write!", ver);
+        return PM3_ESOFT;
     }
 
     if (out->uidlen != HF15_UID_LENGTH || memcmp(out->uid, uid, HF15_UID_LENGTH)) {
-        Dbprintf("Warning: Failed to write new UID with %s of CSETUID!", ver);
+        Dbprintf("Warning: Failed to write new UID with v%u of CSETUID!", ver);
         Dbhexdump(out->uidlen, out->uid, 0);
-        return false;
+        return PM3_ESOFT;
     }
-    return true;
+    return PM3_SUCCESS;
 }
 
 void RunMod(void) {
@@ -143,7 +151,7 @@ void RunMod(void) {
     Dbprintf(_GREEN_("HF 15CLONEUID stand-alone mode started"));
 
     // This Targets HF mode, this is HF 15 specific for iso15693
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF_15);
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_HF_15)) return;
 
     // main loop - everything runs here
     for (;;) {
@@ -167,9 +175,7 @@ void RunMod(void) {
             if (button_pressed != BUTTON_NO_CLICK || data_available())
                 break;
             else if (state == STATE_READ) {
-                Iso15693InitReader();
-                memset(&card, 0, sizeof(card));  // clear buffer before read.
-                ReaderIso15693(&card);          // read the card
+                if (hf15_read_card(&card) != PM3_SUCCESS) goto out;
 
                 if (card.uidlen == 0) { // wait for card to be read
                     LED_D_OFF();
@@ -238,9 +244,7 @@ void RunMod(void) {
                         break; // abort
                     }
                     LED_D_ON();
-                    Iso15693InitReader();
-                    memset(&targetcard, 0, sizeof(targetcard));
-                    ReaderIso15693(&targetcard);
+                    if (hf15_read_card(&targetcard) != PM3_SUCCESS) goto out;
                     LED_D_OFF();
                     if (targetcard.uidlen > 0) {
                         // check to be sure the user replaced the source tag with the target tag
@@ -272,23 +276,21 @@ void RunMod(void) {
                 uint8_t method = 0;     // 1..3 = version that wrote the UID
                 iso15_card_select_t checkcard;
 
-                // v3 checks its own signature and writes nothing to other tags
-                Dbprintf("Attempting v3 write of UID");
-                SetTag15693Uid_v3(card.uid);
-                if (hf15_verify_uid(card.uid, &checkcard, "v3")) {
-                    method = 3;
-                } else {
-                    Dbprintf("Attempting v1 write of UID");
-                    SetTag15693Uid(card.uid);
-                    if (hf15_verify_uid(card.uid, &checkcard, "v1")) {
-                        method = 1;
-                    } else {
-                        // if set UID fails, try version 2 of set UID
-                        Dbprintf("Attempting v2 write of UID");
-                        SetTag15693Uid_v2(card.uid);
-                        if (hf15_verify_uid(card.uid, &checkcard, "v2")) {
-                            method = 2;
-                        }
+                // v3 checks its own signature and writes nothing to other tags.
+                static const uint8_t versions[] = {3, 1, 2};
+                for (size_t i = 0; i < ARRAYLEN(versions); i++) {
+                    uint8_t v = versions[i];
+                    Dbprintf("Attempting v%u write of UID", v);
+                    int status;
+                    if (v == 3) status = SetTag15693Uid_v3(card.uid);
+                    else if (v == 1) status = SetTag15693Uid(card.uid);
+                    else status = SetTag15693Uid_v2(card.uid);
+                    if (status == PM3_EIO || status == PM3_EMALLOC) goto out;
+                    status = hf15_verify_uid(card.uid, &checkcard, v);
+                    if (status == PM3_EIO || status == PM3_EMALLOC) goto out;
+                    if (status == PM3_SUCCESS) {
+                        method = v;
+                        break;
                     }
                 }
 
@@ -318,6 +320,7 @@ void RunMod(void) {
             break;
     }
 
+out:
     Dbprintf("-=[ exit ]=-");
     LEDsoff(); // shut off all LEDs on exit
 }

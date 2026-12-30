@@ -264,7 +264,10 @@ static int sam_sc_card_api_loop(uint8_t *response, uint16_t *response_len,
                 if (op_value[0] == 0x02) {
                     iso14a_card_select_t card_info;
                     memset(&card_info, 0, sizeof(card_info));
-                    iso14443a_setup(FPGA_HF_ISO14443A_READER_MOD);
+                    if (!iso14443a_setup(FPGA_HF_ISO14443A_READER_MOD)) {
+                        res = PM3_EIO;
+                        break;
+                    }
                     bool selected = iso14443a_select_card(NULL, &card_info,
                                                           NULL, true, 0, false);
                     switch_clock_to_ticks();
@@ -320,7 +323,10 @@ static int sam_sc_card_api_loop(uint8_t *response, uint16_t *response_len,
                     picopass_hdr_t card_info;
                     uint32_t eof_time = 0;
                     memset(&card_info, 0, sizeof(card_info));
-                    Iso15693InitReader();
+                    if (!Iso15693InitReader()) {
+                        res = PM3_EIO;
+                        break;
+                    }
                     bool selected = select_iclass_tag(&card_info, false, &eof_time, false);
                     switch_clock_to_ticks();
                     if (selected == false) {
@@ -569,7 +575,12 @@ void sam_sc_handler(const PacketCommandNG *c) {
         uint32_t eof_time = 0;
 
         // implicit StartSspClk() happens inside select_iclass_tag
-        Iso15693InitReader();
+        if (!Iso15693InitReader()) {
+            res = PM3_EIO;
+            s_sam_sc_session_active = false;
+            switch_clock_to_ticks();
+            goto out;
+        }
         if (select_iclass_tag(&card_info, false, &eof_time, false) == false) {
             switch_clock_to_ticks();
             reply_ng(CMD_HF_SAM_SC, PM3_ECARDEXCHANGE, NULL, 0);
@@ -614,7 +625,12 @@ void sam_sc_handler(const PacketCommandNG *c) {
             picopass_hdr_t hdr;
             memset(&hdr, 0, sizeof(hdr));
             uint32_t eof_time = 0;
-            Iso15693InitReader();
+            if (!Iso15693InitReader()) {
+                res = PM3_EIO;
+                s_sam_sc_session_active = false;
+                switch_clock_to_ticks();
+                goto out;
+            }
             if (select_iclass_tag(&hdr, false, &eof_time, false) == false) {
                 if (g_dbglevel >= DBG_INFO) {
                     DbpString("SC relay: re-select FAILED ( no card in field )");

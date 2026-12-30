@@ -87,14 +87,12 @@ Tx = 8us = 1fc
 
 static void zx8211_setup_read(void) {
 
-    FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
-
     // Make sure the tag is reset
     FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
 
     // use lf config settings
     sample_config *sc = getSamplingConfig();
-    LFSetupFPGAForADC(sc->divisor, true);
+    LFConfigureADC(sc->divisor, true);
 
     FpgaWriteConfWord(FPGA_MAJOR_MODE_LF_READER | FPGA_LF_ADC_READER_FIELD);
 
@@ -159,6 +157,10 @@ static void zx_get(bool ledcontrol) {
 }
 
 int zx8211_read(zx8211_data_t *zxd, bool ledcontrol) {
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_LF)) {
+        reply_ng(CMD_LF_ZX_READ, PM3_EIO, NULL, 0);
+        return PM3_EIO;
+    }
     zx8211_setup_read();
 
     // clear buffer now so it does not interfere with timing later

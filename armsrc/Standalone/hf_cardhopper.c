@@ -67,10 +67,10 @@ static const uint8_t magicERR [4] = "\xff" "ERR";
 static const uint8_t magicACK [1] = "\xfe";
 
 // Forward declarations
-static void __attribute__((noinline)) become_reader(void);
+static bool __attribute__((noinline)) become_reader(void);
 static void select_card(void);
 
-static void __attribute__((noinline)) become_card(void);
+static bool __attribute__((noinline)) become_card(void);
 static void prepare_emulation(uint8_t *, uint16_t *, uint8_t *, packet_t *);
 static void cook_ats(packet_t *, uint8_t, uint8_t);
 static bool try_use_canned_response(const uint8_t *, int, tag_response_info_t *);
@@ -84,6 +84,8 @@ static bool GetIso14443aCommandFromReaderInterruptible(uint8_t *, uint16_t, uint
 
 void RunMod(void) {
     // Ensure debug logs don't polute stream
+    const bool saved_usb = g_reply_via_usb;
+    const bool saved_fpc = g_reply_via_fpc;
 #ifdef CARDHOPPER_USB
     g_reply_via_usb = false;
     g_reply_via_fpc = true;
@@ -94,7 +96,7 @@ void RunMod(void) {
 
     StandAloneMode();
     DbpString(_CYAN_("[@]") " CardHopper has started - waiting for mode");
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_HF)) goto restore;
 
     clear_trace();
     set_tracing(true);
@@ -122,10 +124,10 @@ void RunMod(void) {
 
         if (modeRx.len == sizeof(magicREAD) && memcmp(magicREAD, modeRx.dat, sizeof(magicREAD)) == 0) {
             DbpString(_CYAN_("[@]") " I am a READER. I talk to a CARD.");
-            become_reader();
+            if (!become_reader()) break;
         } else if (modeRx.len == sizeof(magicCARD) && memcmp(magicCARD, modeRx.dat, sizeof(magicCARD)) == 0) {
             DbpString(_CYAN_("[@]") " I am a CARD. I talk to a READER.");
-            become_card();
+            if (!become_card()) break;
         } else if (modeRx.len == sizeof(magicEND) && memcmp(magicEND, modeRx.dat, sizeof(magicEND)) == 0) {
             break;
         } else if (modeRx.len == sizeof(magicRSRT) && memcmp(magicRSRT, modeRx.dat, sizeof(magicRSRT)) == 0) {
@@ -138,13 +140,15 @@ void RunMod(void) {
     }
 
     DbpString(_CYAN_("[@]") " exiting ...");
-    FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
-    LEDsoff();
+    switch_off();
+restore:
+    g_reply_via_usb = saved_usb;
+    g_reply_via_fpc = saved_fpc;
 }
 
 
-static void __attribute__((noinline)) become_reader(void) {
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_MOD);
+static bool __attribute__((noinline)) become_reader(void) {
+    if (!iso14443a_setup_loaded(FPGA_HF_ISO14443A_READER_MOD, ISO14443A_DEFAULT_SETTLE_MS)) return false;
     select_card(); // also sends UID, ATS
 
     DbpString(_CYAN_("[@]") " entering reader main loop ...");
@@ -169,7 +173,7 @@ static void __attribute__((noinline)) become_reader(void) {
             // got RATS from reader, reset the card
             FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
             SpinDelay(40);
-            iso14443a_setup(FPGA_HF_ISO14443A_READER_MOD);
+            if (!iso14443a_setup_loaded(FPGA_HF_ISO14443A_READER_MOD, ISO14443A_DEFAULT_SETTLE_MS)) return false;
 
             // re-select the card without RATS to allow replaying the real RATS
             int ret = iso14443a_select_card(NULL, NULL, NULL, true, 0, true);
@@ -195,6 +199,7 @@ static void __attribute__((noinline)) become_reader(void) {
 
         write_packet(tx);
     }
+    return true;
 }
 
 
@@ -227,8 +232,8 @@ static void select_card(void) {
 }
 
 
-static void __attribute__((noinline)) become_card(void) {
-    iso14443a_setup(FPGA_HF_ISO14443A_TAGSIM_LISTEN);
+static bool __attribute__((noinline)) become_card(void) {
+    if (!iso14443a_setup_loaded(FPGA_HF_ISO14443A_TAGSIM_LISTEN, ISO14443A_DEFAULT_SETTLE_MS)) return false;
 
     uint8_t tagType;
     uint16_t flags = 0;
@@ -244,7 +249,7 @@ static void __attribute__((noinline)) become_card(void) {
     uint8_t pages;
     if (SimulateIso14443aInit(tagType, flags, data, NULL, 0, &canned, &cuid, &pages, NULL) == false) {
         DbpString(_RED_("Error initializing the emulation process!"));
-        return;
+        return false;
     }
 
     DbpString(_CYAN_("[@]") " Setup done - entering emulation loop");
@@ -301,6 +306,7 @@ static void __attribute__((noinline)) become_card(void) {
             reply_with_packet(rx);
         }
     }
+    return true;
 }
 
 

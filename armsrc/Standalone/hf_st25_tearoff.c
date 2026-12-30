@@ -169,7 +169,7 @@ static int find_tag_by_uid(const uint64_t uid);
 static int find_free_tag_slot(void);
 
 // ISO14443B communication functions
-static void iso14443b_setup_light(void);
+static bool iso14443b_setup_light(void);
 
 // Tag read/write operations
 static bool st25tb_tag_get_basic_info(iso14b_card_select_t *card_info);
@@ -181,7 +181,7 @@ static void st25tb_tag_print(st25tb_data_t *tag);
 static int st25tb_cmd_write_block(uint8_t block_address, uint8_t *block);
 static bool st25tb_write_block_with_retry(uint8_t block_address, uint32_t target_value);
 static int st25tb_tear_off_read_block(uint8_t block_address, uint32_t *block_value);
-static void st25tb_tear_off_write_block(uint8_t block_address, uint32_t data, uint16_t tearoff_delay_us);
+static bool st25tb_tear_off_write_block(uint8_t block_address, uint32_t data, uint16_t tearoff_delay_us);
 static int8_t st25tb_tear_off_retry_write_verify(uint8_t block_address, uint32_t target_value, uint32_t max_try_count, int sleep_time_ms, uint32_t *read_back_value);
 static int8_t st25tb_tear_off_is_consolidated(const uint8_t block_address, uint32_t value, int repeat_read, int sleep_time_ms, uint32_t *read_value);
 static int8_t st25tb_tear_off_consolidate_block(const uint8_t block_address, uint32_t current_value, uint32_t target_value, uint32_t *read_back_value);
@@ -360,10 +360,11 @@ static int find_free_tag_slot(void) {
  * @brief Stripped version of "iso14443b_setup" that avoids unnecessary LED
  * operations and uses shorter delays
  */
-static void iso14443b_setup_light(void) {
+static bool iso14443b_setup_light(void) {
+    // A reload would invalidate both buffers allocated by iso14443b_setup().
+    if (FpgaGetCurrent() != FPGA_BITSTREAM_HF) return false;
     RF_SWTICH_OFF();
-
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
+    FpgaEnableTracing();
 
     // Set up the synchronous serial port
     FpgaSetupSsc(FPGA_MAJOR_MODE_HF_READER);
@@ -379,6 +380,7 @@ static void iso14443b_setup_light(void) {
 
     // Start the timer
     StartCountSspClk();
+    return true;
 }
 
 //=============================================================================
@@ -391,7 +393,7 @@ static void iso14443b_setup_light(void) {
  * @return true if successful, false otherwise
  */
 static bool st25tb_tag_get_basic_info(iso14b_card_select_t *card_info) {
-    iso14443b_setup_light();
+    if (!iso14443b_setup_light()) return false;
     int res = iso14443b_select_srx_card(card_info);
     RF_SWTICH_OFF();
     return (res == PM3_SUCCESS);
@@ -403,7 +405,7 @@ static bool st25tb_tag_get_basic_info(iso14b_card_select_t *card_info) {
  * @return true if successful, false otherwise
  */
 static bool st25tb_tag_read(st25tb_data_t *tag_data_slot) {
-    iso14443b_setup_light();
+    if (!iso14443b_setup_light()) return false;
     iso14b_card_select_t card_info;
     uint8_t block[ST25TB_BLOCK_SIZE];
     int res;
@@ -464,7 +466,7 @@ static bool st25tb_tag_restore(const st25tb_data_t *stored_data_slot) {
         return false;
     }
 
-    iso14443b_setup_light();
+    if (!iso14443b_setup_light()) return false;
     iso14b_card_select_t card_info;
     int res;
     bool success = true;
@@ -594,7 +596,7 @@ static void st25tb_tag_print(st25tb_data_t *tag) {
 static int st25tb_tear_off_read_block(uint8_t block_address, uint32_t *block_value) {
     int res;
     iso14b_card_select_t card;
-    iso14443b_setup_light();
+    if (!iso14443b_setup_light()) return PM3_EIO;
 
     res = iso14443b_select_srx_card(&card);
     if (res != PM3_SUCCESS) {
@@ -652,8 +654,8 @@ static bool st25tb_write_block_with_retry(uint8_t block_address, uint32_t target
  * @param data Data to write
  * @param tearoff_delay_us Tear-off delay in microseconds
  */
-static void st25tb_tear_off_write_block(uint8_t block_address, uint32_t data, uint16_t tearoff_delay_us) {
-    iso14443b_setup_light();
+static bool st25tb_tear_off_write_block(uint8_t block_address, uint32_t data, uint16_t tearoff_delay_us) {
+    if (!iso14443b_setup_light()) return false;
 
     uint8_t block[ST25TB_BLOCK_SIZE];
     block[0] = (data & 0xFF);
@@ -675,6 +677,7 @@ static void st25tb_tear_off_write_block(uint8_t block_address, uint32_t data, ui
 
 out:
     RF_SWTICH_OFF();
+    return true;
 }
 
 /**
@@ -693,9 +696,9 @@ static int8_t st25tb_tear_off_retry_write_verify(uint8_t block_address, uint32_t
     *read_back_value = ~target_value; // Initialize to ensure the loop runs at least once
 
     while (*read_back_value != target_value && i < max_try_count) {
-        st25tb_tear_off_write_block(block_address, target_value, 6000); // Long delay for reliability
+        if (!st25tb_tear_off_write_block(block_address, target_value, 6000)) return -1; // Long delay for reliability
         if (sleep_time_ms > 0) SpinDelayUsPrecision(sleep_time_ms * 1000);
-        st25tb_tear_off_read_block(block_address, read_back_value);
+        if (st25tb_tear_off_read_block(block_address, read_back_value) == PM3_EIO) return -1;
         if (sleep_time_ms > 0) SpinDelayUsPrecision(sleep_time_ms * 1000);
         i++;
     }
@@ -913,10 +916,11 @@ static int8_t st25tb_tear_off_write_counter(uint8_t block_address, uint32_t targ
         }
 
         // Perform the tear-off write attempt
-        st25tb_tear_off_write_block(block_address, tear_off_value, tear_off_us);
+        if (!st25tb_tear_off_write_block(block_address, tear_off_value, tear_off_us)) return -1;
 
         // Read back the value after the attempt
         result = st25tb_tear_off_read_block(block_address, &read_value);
+        if (result == PM3_EIO) return -1;
         if (result != 0) {
             continue; // Retry the loop if read fails (ex: tag is removed from the read for a short period)
         }
@@ -1078,11 +1082,10 @@ void RunMod(void) {
     StandAloneMode();
     Dbprintf(_YELLOW_("HF ST25TB Store/Restore mode started"));
     if (iso14443b_setup() != PM3_SUCCESS) {
-        Dbprintf(_RED_("Failed to allocate buffers, exiting"));
+        Dbprintf(_RED_("ISO14443B setup failed, exiting"));
         return;
     }
     LED_D_OFF();
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF); // Use HF bitstream for ISO14443B
 
     // Initialize collection
     for (int i = 0; i < MAX_SAVED_TAGS; i++) {

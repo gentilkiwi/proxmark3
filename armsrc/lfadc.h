@@ -61,7 +61,7 @@ bool lf_get_tag_modulation(void);
 bool lf_get_reader_modulation(void);
 
 void lf_wait_periods(size_t periods);
-void lf_init(lf_adc_init_mode_t init_mode, lf_adc_edge_mode_t edge_mode, bool ledcontrol);
+bool lf_init(lf_adc_init_mode_t init_mode, lf_adc_edge_mode_t edge_mode, bool ledcontrol);
 void lf_finalize(bool ledcontrol);
 size_t lf_detect_field_drop(size_t max);
 void lf_reset_field(size_t periods);

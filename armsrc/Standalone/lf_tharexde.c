@@ -223,7 +223,7 @@ void RunMod(void) {
                 no_pwd = 0;
                 memset(pwdlist, 0, sizeof(pwdlist));
 
-                em4x50_setup_sim();
+                if (!em4x50_setup_sim()) break;
                 state_change = false;
             }
 
@@ -262,7 +262,7 @@ void RunMod(void) {
                 Dbprintf("");
                 Dbprintf(_YELLOW_("switched to EM4x50 reading mode"));
 
-                em4x50_setup_read();
+                if (!em4x50_setup_read()) break;
                 state_change = false;
             }
 
@@ -299,9 +299,7 @@ void RunMod(void) {
     rdv40_spiffs_lazy_unmount();
     LED_D_OFF();
 
-    FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
-
-    LEDsoff();
+    switch_off();
     Dbprintf("");
     Dbprintf(_YELLOW_("[=] Standalone mode THAREXDE stopped"));
 }

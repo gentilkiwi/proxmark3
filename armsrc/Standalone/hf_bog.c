@@ -55,7 +55,7 @@ from the client to view the stored quadlets.
 // This is actually copied from SniffIso14443a
 static void RAMFUNC SniffAndStore(uint8_t param) {
 
-    iso14443a_setup(FPGA_HF_ISO14443A_SNIFFER);
+    if (!iso14443a_setup(FPGA_HF_ISO14443A_SNIFFER)) return;
 
     // Allocate memory from BigBuf for some buffers
     // free all previous allocations first

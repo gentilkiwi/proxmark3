@@ -329,6 +329,9 @@ void EMVsim(uint16_t flags, uint8_t exitAfterNReads, uint8_t *uid, uint16_t atqa
 
     const tUart14a *uart = GetUart14a();
 
+    if (!iso14443a_prepare(0)) {
+        return;
+    }
     // free eventually allocated BigBuf memory but keep Emulator Memory
     BigBuf_free_keep_EM();
 
@@ -344,7 +347,9 @@ void EMVsim(uint16_t flags, uint8_t exitAfterNReads, uint8_t *uid, uint16_t atqa
     Dbprintf("EMVsim: cuid: %08x, uid_len: %d, rats: %p, rats_len: %d", cuid, uid_len, rats, rats_len);
 
     // We need to listen to the high-frequency, peak-detected path.
-    iso14443a_setup(FPGA_HF_ISO14443A_TAGSIM_LISTEN);
+    if (!iso14443a_start_tag(0)) {
+        return;
+    }
 
     // clear trace
     clear_trace();

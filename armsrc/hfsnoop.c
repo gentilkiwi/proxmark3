@@ -120,9 +120,11 @@ int HfSniff(uint32_t samplesToSkip, uint32_t triggersToSkip, uint32_t *len, uint
 
     Dbprintf("Skipping first %d sample pairs, Skipping %d triggers", samplesToSkip, triggersToSkip);
 
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_HF)) {
+        *len = 0;
+        return PM3_EIO;
+    }
     LED_D_ON();
-
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
 
     SetAdcMuxFor(ADC_MUXSEL_HIPKD);
 
@@ -233,7 +235,10 @@ void HfPlotDownload(void) {
     // get_tosend() has to come after FpgaDownloadAndGo(): the FPGA loader frees
     // BigBuf and reuses this region for its decompression ring buffer.
 
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_HF)) {
+        reply_ng(CMD_FPGAMEM_DOWNLOAD, PM3_EIO, NULL, 0);
+        return;
+    }
 
     const size_t stride = sizeof(download_chunk_t) + DOWNLOAD_CHUNK_MAX;   // buffer capacity (max)
     const size_t dl_chunk = reply_ng_max_data_size() - sizeof(download_chunk_t);                // per-frame, FPC-aware

@@ -44,7 +44,9 @@ void RAMFUNC SniffMifare(uint8_t param) {
 
     // C(red) A(yellow) B(green)
     LEDsoff();
-    iso14443a_setup(FPGA_HF_ISO14443A_SNIFFER);
+    if (!iso14443a_setup(FPGA_HF_ISO14443A_SNIFFER)) {
+        return;
+    }
 
     // Allocate memory from BigBuf for some buffers
     // free all previous allocations first

@@ -145,14 +145,18 @@ static size_t htpro_receive(const lf_htpro_timing_t *t, uint8_t *s, lf_htpro_res
     return n;
 }
 
-static void htpro_field_on(const lf_htpro_timing_t *t, bool ledcontrol) {
+static bool htpro_field_on(const lf_htpro_timing_t *t, bool ledcontrol) {
     g_logging = false;
 
     // full init each time, another command may have reconfigured the FPGA
     set_tracing(true);
     clear_trace();
     s_ts = 0;
-    lf_init(LF_ADC_READER, LF_ADC_WAV_REVERSED, ledcontrol);
+    if (!lf_init(LF_ADC_READER, LF_ADC_WAV_REVERSED, ledcontrol)) {
+        set_tracing(false);
+        s_field_on = false;
+        return false;
+    }
 
     // field off long enough to reset the tag, then power it up
     FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
@@ -164,6 +168,7 @@ static void htpro_field_on(const lf_htpro_timing_t *t, bool ledcontrol) {
     lf_sample_mean();
     s_ts += t->t_powerup;
     s_field_on = true;
+    return true;
 }
 
 static bool htpro_timing_ok(const lf_htpro_timing_t *t) {
@@ -183,7 +188,10 @@ void htpro_xchg(const lf_htpro_xchg_t *payload, bool ledcontrol) {
     }
 
     if ((payload->flags & HTPRO_XF_FIELD_ON) || s_field_on == false) {
-        htpro_field_on(t, ledcontrol);
+        if (!htpro_field_on(t, ledcontrol)) {
+            reply_ng(CMD_LF_HITAGPRO_XCHG, PM3_EIO, NULL, 0);
+            return;
+        }
     } else {
         lf_wait_periods(t->t_wait_tx);
         s_ts += t->t_wait_tx;

@@ -600,9 +600,6 @@ static int nedap_acquire_identity(nedap_dma_t *dma, nedap_xs_identity_t *identit
 static int nedap_setup_identity(nedap_dma_t *dma, nedap_xs_identity_t **identity) {
     int ret = PM3_SUCCESS;
 
-    clear_trace();
-    // Configure with the field off; a bitstream load can reclaim BigBuf.
-    LFSetupFPGAForADC(LF_DIVISOR_125, false);
     BigBuf_free_keep_EM();
     dma->adc = BigBuf_malloc(NEDAP_XS_ID_SAMPLES);
     *identity = (nedap_xs_identity_t *)BigBuf_malloc(sizeof(**identity));
@@ -638,6 +635,12 @@ void NedapAuth(const lf_nedap_auth_t *request) {
         return;
     }
     started = GetTickCount();
+    clear_trace();
+    // Configure with the field off; a bitstream load can reclaim BigBuf.
+    if (!LFSetupFPGAForADC(LF_DIVISOR_125, false)) {
+        reply_ng(CMD_LF_NEDAP_AUTH, PM3_EIO, NULL, 0);
+        return;
+    }
     ret = nedap_setup_identity(&dma, &identity);
     if (ret != PM3_SUCCESS) {
         goto cleanup;
@@ -1046,7 +1049,10 @@ int NedapSimulate(const lf_nedap_sim_t *request, bool ledcontrol) {
         des_encrypt(config.key, request->key, rand_r);
         des_encrypt(config.key + 8, request->key + 8, rand_r);
     }
-    LFSetupFPGAForADC(LF_DIVISOR_125, false);
+    if (!LFSetupFPGAForADC(LF_DIVISOR_125, false)) {
+        ret = PM3_EIO;
+        goto out;
+    }
     gpio_fpga_mod_only_setup();
     Gpio_SSC_DOUT_Low();
     BigBuf_free_keep_EM();

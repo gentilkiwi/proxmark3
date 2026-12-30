@@ -122,17 +122,17 @@ static uint32_t mattyrun_cuid;
 static iso14a_card_select_t mattyrun_card;
 
 // Discover ISO 14443A cards
-static bool saMifareDiscover(void) {
+static int saMifareDiscover(void) {
     SpinDelay(500);
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+    if (!iso14443a_setup_loaded(FPGA_HF_ISO14443A_READER_LISTEN, ISO14443A_DEFAULT_SETTLE_MS)) return PM3_EIO;
 
     if (iso14443a_select_card(mattyrun_uid, &mattyrun_card, &mattyrun_cuid, true, 0, true) == 0) {
         FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
         SpinDelay(500);
-        return false;
+        return PM3_ESOFT;
     }
 
-    return true;
+    return PM3_SUCCESS;
 }
 
 // Customized MifareChkKeys that operates on the already detected card in
@@ -169,7 +169,12 @@ static int saMifareChkKeys(uint8_t const blockNo, uint8_t const keyType, bool co
 
         if (mattyrun_card.uidlen == 0) {
 
-            if (saMifareDiscover() == false) {
+            int discover = saMifareDiscover();
+            if (discover == PM3_EIO) {
+                retval = PM3_EIO;
+                break;
+            }
+            if (discover != PM3_SUCCESS) {
 
                 if (i) {
                     --i; // try same key once again
@@ -264,6 +269,10 @@ void RunMod(void) {
     // Comment this line below if you want to see debug messages.
     // usb_disable();
 
+    // A cold load uses BigBuf as scratch. Preserve emulator memory and load
+    // before allocating the dictionary that must survive all RF operations.
+    if (!FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_HF)) return;
+
     // Allocate dictionary buffer
     uint64_t *const mfcKeys = (uint64_t *)BigBuf_calloc(
                                   sizeof(uint64_t) * (ARRAYLEN(MATTYRUN_MFC_ESSENTIAL_KEYS) +
@@ -326,10 +335,6 @@ void RunMod(void) {
         }
     }
 
-    // Call FpgaDownloadAndGo(FPGA_BITSTREAM_HF) only after extracting keys from
-    // emulator memory as it may destroy the contents of the emulator memory
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
-
     // Pretty print keys to be checked
     if (MATTYRUN_PRINT_KEYS) {
         DbpString("[+] Printing mfc key dictionary");
@@ -381,7 +386,9 @@ void RunMod(void) {
             LED_C_ON();
             LED_D_OFF();
 
-            if (!saMifareDiscover()) {
+            int discover = saMifareDiscover();
+            if (discover == PM3_EIO) break;
+            if (discover != PM3_SUCCESS) {
                 SpinErr(LED_D, 50, 2);
                 continue;
             }
@@ -431,6 +438,7 @@ void RunMod(void) {
                              sec, FirstBlockOfSector(sec), (keyType == 0) ? 'A' : 'B');
                     int key = saMifareChkKeys(FirstBlockOfSector(sec), keyType, true,
                                               mfcKeyCount, &mfcKeys[0], &currentKey);
+                    if (key == PM3_EIO) goto out;
                     if (key == -2) {
                         DbpString("[" _RED_("!") "] " _RED_("Failed to select card!"));
                         SpinErr(LED_D, 50, 2);
@@ -546,6 +554,7 @@ void RunMod(void) {
             // the fill picks key A or B per block from the access bits
             DbpString("[=] Filling emulator memory");
             filled = MifareECardLoad(sectorsCnt, MF_KEY_A, NULL, NULL, NULL);
+            if (filled == PM3_EIO) break;
             if (filled != PM3_SUCCESS) {
                 DbpString("[" _RED_("!") "] " _RED_("Emulator memory could not be completely filled due to errors!"));
                 SpinErr(LED_D, 50, 8);
@@ -584,7 +593,7 @@ void RunMod(void) {
             uint16_t atqa = (uint16_t)bytes_to_num(mattyrun_card.atqa, 2);
 
             SpinDelay(1000);
-            Mifare1ksim(simflags, 0, mattyrun_uid, atqa, mattyrun_card.sak);
+            if (!Mifare1ksim(simflags, 0, mattyrun_uid, atqa, mattyrun_card.sak)) break;
 
             DbpString("[=] Emulation ended.");
             state = STATE_READ;
@@ -593,6 +602,7 @@ void RunMod(void) {
         }
     }
 
+out:
     BigBuf_free_keep_EM();
 
     SpinErr((LED_A | LED_B | LED_C | LED_D), 250, 5);

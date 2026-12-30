@@ -268,8 +268,15 @@ void logSample(uint8_t sample, uint8_t decimation, uint8_t bits_per_sample, bool
 *                  0 or 95 ==> 125 kHz
 *
 **/
-void LFSetupFPGAForADC(int divisor, bool reader_field) {
-    FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
+bool LFSetupFPGAForADC(int divisor, bool reader_field) {
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_LF)) {
+        return false;
+    }
+    LFConfigureADC(divisor, reader_field);
+    return true;
+}
+
+void LFConfigureADC(int divisor, bool reader_field) {
     if ((divisor == 1) || (divisor < 0) || (divisor > 255)) {
         FpgaSendCommand(FPGA_CMD_SET_DIVISOR, LF_DIVISOR_134); //~134kHz
     } else if (divisor == 0) {
@@ -432,13 +439,15 @@ uint32_t DoPartialAcquisition(int trigger_threshold, bool verbose, uint32_t samp
                          , ledcontrol);  // samples to skip
 }
 
-static uint32_t ReadLF(bool reader_field, bool verbose, uint32_t sample_size, bool ledcontrol, bool cotag) {
+static int ReadLF(bool reader_field, bool verbose, uint32_t sample_size, bool ledcontrol, bool cotag) {
     if (verbose)
         printLFConfig();
 
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_LF)) {
+        return PM3_EIO;
+    }
     if (cotag) cotag_start_pulse();
-
-    LFSetupFPGAForADC(config.divisor, reader_field);
+    LFConfigureADC(config.divisor, reader_field);
     uint32_t ret = DoAcquisition_config(verbose, sample_size, ledcontrol);
     StopTicks();
     FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
@@ -447,9 +456,9 @@ static uint32_t ReadLF(bool reader_field, bool verbose, uint32_t sample_size, bo
 
 /**
 * Initializes the FPGA for reader-mode (field on), and acquires the samples.
-* @return number of bits sampled
+* @return number of bits sampled or PM3_EIO on FPGA load failure
 **/
-uint32_t SampleLF(bool verbose, uint32_t sample_size, bool ledcontrol, bool cotag) {
+int SampleLF(bool verbose, uint32_t sample_size, bool ledcontrol, bool cotag) {
     BigBuf_Clear_ext(false);
     return ReadLF(true, verbose, sample_size, ledcontrol, cotag);
 }
@@ -473,6 +482,11 @@ int ReadLF_realtime(bool reader_field, bool cotag, uint32_t sample_limit) {
     const int16_t trigger_threshold = config.trigger_threshold;
     int32_t samples_to_skip = config.samples_to_skip;
     const uint8_t decimation = config.decimation;
+
+    // Load before allocating the sample buffer or opening the USB stream.
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_LF)) {
+        return PM3_EIO;
+    }
 
     // DoAcquisition() start
     uint8_t last_byte = 0;
@@ -500,8 +514,7 @@ int ReadLF_realtime(bool reader_field, bool cotag, uint32_t sample_limit) {
     BigBuf_Clear_ext(false);
 
     if (cotag) cotag_start_pulse();
-
-    LFSetupFPGAForADC(config.divisor, reader_field);
+    LFConfigureADC(config.divisor, reader_field);
 
     while (BUTTON_PRESS() == false) {
         // only every 4000th times, in order to save time when collecting samples.
@@ -614,9 +627,9 @@ out:
 }
 /**
 * Initializes the FPGA for sniffer-mode (field off), and acquires the samples.
-* @return number of bits sampled
+* @return number of bits sampled or PM3_EIO on FPGA load failure
 **/
-uint32_t SniffLF(bool verbose, uint32_t sample_size, bool ledcontrol) {
+int SniffLF(bool verbose, uint32_t sample_size, bool ledcontrol) {
     BigBuf_Clear_ext(false);
     return ReadLF(false, verbose, sample_size, ledcontrol, false);
 }

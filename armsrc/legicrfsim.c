@@ -319,11 +319,13 @@ static int32_t init_card(uint8_t cardtype, legic_card_select_t *p_card) {
     return PM3_SUCCESS;
 }
 
-static void init_tag(void) {
+static bool init_tag(void) {
     // configure FPGA.  _keep_EM because legic_mem below is emulator memory, which
     // is where `hf legic eload` put the tag content -- the plain variant frees and
     // clears the whole of BigBuf to decompress into and would wipe it
-    FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_HF);
+    if (!FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_HF)) {
+        return false;
+    }
     FpgaWriteConfWord(FPGA_MAJOR_MODE_HF_SIMULATOR | FPGA_HF_SIMULATOR_MODULATE_212K);
     SetAdcMuxFor(ADC_MUXSEL_HIPKD);
 
@@ -346,6 +348,7 @@ static void init_tag(void) {
 
     // start 212kHz timer (running from SSP Clock)
     StartCountSspClk();
+    return true;
 }
 
 // Setup reader to card connection
@@ -483,11 +486,14 @@ static int32_t connected_phase(legic_card_select_t *p_card) {
 // Only this function is public / called from appmain.c
 //-----------------------------------------------------------------------------
 
-void LegicRfSimulate(uint8_t tagtype, bool send_reply) {
+int LegicRfSimulate(uint8_t tagtype, bool send_reply) {
     // configure ARM and FPGA
-    init_tag();
+    int res = PM3_EIO;
+    if (!init_tag()) {
+        goto OUT;
+    }
 
-    int res = init_card(tagtype, &card);
+    res = init_card(tagtype, &card);
     // verify command line input
     if (res != PM3_SUCCESS) {
         DbpString("Unknown tagtype to simulate");
@@ -555,4 +561,5 @@ OUT:
     }
 
     BigBuf_free_keep_EM();
+    return res;
 }

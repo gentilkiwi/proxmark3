@@ -99,8 +99,8 @@ void ModInfo(void) {
 void RunMod(void) {
     //initializing
     StandAloneMode();
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
-    rdv40_spiffs_lazy_mount();
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_HF)) return;
+    int mounted = rdv40_spiffs_lazy_mount();
     Dbprintf(_YELLOW_("Standalone mode MFCSIM started!"));
 
     bool flag_has_dumpfile = false;
@@ -147,7 +147,7 @@ void RunMod(void) {
         uint16_t simflags = 0;
         FLAG_SET_MF_SIZE(simflags, MIFARE_1K_MAX_BYTES);
         FLAG_SET_UID_IN_EMUL(simflags);
-        Mifare1ksim(simflags, 0, NULL, 0, 0);
+        if (!Mifare1ksim(simflags, 0, NULL, 0, 0)) break;
         Dbprintf(_YELLOW_("[Slot: %d] Simulation end, Write Back to dump file!"), i);
 
         //Simulation end, Write Back
@@ -158,6 +158,7 @@ void RunMod(void) {
         Dbprintf(_YELLOW_("[Slot: %d] Write Success! Change to next one!"), i);
     }
 
+    rdv40_spiffs_lazy_mount_rollback(mounted);
     if (flag_has_dumpfile == false) {
         Dbprintf("No dump file found!");
     }

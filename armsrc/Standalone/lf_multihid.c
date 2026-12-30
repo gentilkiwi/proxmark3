@@ -55,7 +55,7 @@ void LED_Slot(int i) {
 
 void RunMod(void) {
     StandAloneMode();
-    FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_LF)) return;
     Dbprintf(">>  LF HID26 multi simulator started - aka MultiHID ( Shain Lakin )  <<");
 
     int selected = 0; //selected slot after start
@@ -71,7 +71,7 @@ void RunMod(void) {
         SpinUp(100);
         LED_Slot(selected);
         uint64_t raw_data = hid26_predefined_raw[selected];
-        CmdHIDsimTAG(0, raw_data >> 32, raw_data & 0xFFFFFFFF, 0, false);
+        if (CmdHIDsimTAG(0, raw_data >> 32, raw_data & 0xFFFFFFFF, 0, false) == PM3_EIO) break;
         selected = (selected + 1) % hid26_slots_count;
     }
 }

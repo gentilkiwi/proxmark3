@@ -52,7 +52,7 @@ void ModInfo(void) {
 void RunMod(void) {
     StandAloneMode();
     Dbprintf(">>  LF HID corporate bruteforce a.k.a CorporateBrute Started  <<");
-    FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_LF)) return;
 
     uint32_t high[OPTS], low[OPTS];
     int selected = 0;
@@ -82,7 +82,7 @@ void RunMod(void) {
             // record
             DbpString("[=] starting recording");
 
-            lf_hid_watch(1, &high[selected], &low[selected], true);
+            if (lf_hid_watch(1, &high[selected], &low[selected], true) == PM3_EIO) goto out;
             Dbprintf("[=] recorded %x %x %08x", selected, high[selected], low[selected]);
 
             LEDsoff();
@@ -102,7 +102,7 @@ void RunMod(void) {
 
             WAIT_BUTTON_RELEASED();
 
-            CopyHIDtoT55x7(0, high[selected], low[selected], 0, false, false, true);
+            if (CopyHIDtoT55x7(0, high[selected], low[selected], 0, false, false, true) == PM3_EIO) goto out;
             Dbprintf("[=] cloned %x %x %08x", selected, high[selected], low[selected]);
 
             LEDsoff();
@@ -135,7 +135,7 @@ void RunMod(void) {
                 WAIT_BUTTON_RELEASED();
 
                 Dbprintf("[=] %x %x %08x", selected, high[selected], low[selected]);
-                CmdHIDsimTAG(0, high[selected], low[selected], 0, 0);
+                if (CmdHIDsimTAG(0, high[selected], low[selected], 0, 0) == PM3_EIO) goto out;
                 DbpString("[=] done playing");
 
                 if (BUTTON_HELD(1000) == BUTTON_HOLD)
@@ -195,7 +195,7 @@ void RunMod(void) {
                     // Print actual code to brute
                     Dbprintf("[=] TAG ID: %x%08x ( %d ) - FC: %u - Card: %u", high[selected], low[selected], (low[selected] >> 1) & 0xFFFF, fc, cardnum);
 
-                    CmdHIDsimTAGEx(0, high[selected], low[selected], 0, 1, 50000);
+                    if (CmdHIDsimTAGEx(0, high[selected], low[selected], 0, 1, 50000) == PM3_EIO) goto out;
                 }
 
                 cardnum = original_cardnum;
@@ -223,7 +223,7 @@ void RunMod(void) {
                     // Print actual code to brute
                     Dbprintf("[=] TAG ID: %x%08x ( %d ) - FC: %u - Card: %u", high[selected], low[selected], (low[selected] >> 1) & 0xFFFF, fc, cardnum);
 
-                    CmdHIDsimTAGEx(0, high[selected], low[selected], 0, 1, 50000);
+                    if (CmdHIDsimTAGEx(0, high[selected], low[selected], 0, 1, 50000) == PM3_EIO) goto out;
                 }
 
                 DbpString("[=] done bruteforcing");

@@ -3939,15 +3939,10 @@ void SimulateDesfireTag(PacketCommandNG *packet) {
     }
     desfire_sim_probe_configure(probe);
 
-    //-------------------------------------------------------------------------
-    // Get the bitstream in place before anything is allocated. iso14443a_setup()
-    // below would otherwise do it, and a bitstream download frees and clears
-    // BigBuf to get scratch space for the decompressor -- taking the emulator
-    // memory holding our card image and the precompiled anticollision answers
-    // with it. The pointers survive, the bytes behind them do not, and the tag
-    // then clocks out zeros.
-    //-------------------------------------------------------------------------
-    FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_HF);
+    // Load before building the anticollision responses in BigBuf.
+    if (!iso14443a_prepare(CMD_HF_DESFIRE_SIMULATE)) {
+        return;
+    }
 
     // keep emulator memory, that is where eload put the card image
     BigBuf_free_keep_EM();
@@ -4039,7 +4034,9 @@ void SimulateDesfireTag(PacketCommandNG *packet) {
         }
     }
 
-    iso14443a_setup(FPGA_HF_ISO14443A_TAGSIM_LISTEN);
+    if (!iso14443a_start_tag(CMD_HF_DESFIRE_SIMULATE)) {
+        return;
+    }
 
     uint8_t receivedCmd[MAX_FRAME_SIZE] = {0};
     uint8_t receivedCmdPar[MAX_PARITY_SIZE] = {0};

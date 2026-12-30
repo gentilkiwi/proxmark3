@@ -132,7 +132,7 @@ void ModInfo(void) {
 void RunMod(void) {
     StandAloneMode();
     Dbprintf("AveFUL ( MF Ultralight read/emul ) started");
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_HF)) return;
 
     // the main loop for your standalone mode
     for (;;) {
@@ -144,7 +144,7 @@ void RunMod(void) {
         iso14a_card_select_t card;
 
         SpinDelay(500);
-        iso14443a_setup(FPGA_HF_ISO14443A_READER_MOD);
+        if (!iso14443a_setup_loaded(FPGA_HF_ISO14443A_READER_MOD, ISO14443A_DEFAULT_SETTLE_MS)) goto out;
 
         // 0 = search, 1 = read, 2 = emul
         int state = STATE_SEARCH;
@@ -173,7 +173,7 @@ void RunMod(void) {
                     }
                 }
             } else if (state == STATE_READ) {
-                iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+                if (!iso14443a_setup_loaded(FPGA_HF_ISO14443A_READER_LISTEN, ISO14443A_DEFAULT_SETTLE_MS)) goto out;
                 iso14443a_select_card(NULL, NULL, NULL, true, 0, true);
                 bool read_successful = true;
 
@@ -247,7 +247,7 @@ void RunMod(void) {
                 FLAG_SET_UID_IN_DATA(flags, 7);
 
                 Dbprintf("Starting simulation, press " _GREEN_("pm3 button") " to stop and go back to search state.");
-                SimulateIso14443aTag(7, flags, card.uid, 0);
+                if (!SimulateIso14443aTag(7, flags, card.uid, 0)) goto out;
 
                 // Go back to search state if user presses pm3-button
                 state = STATE_SEARCH;
@@ -257,6 +257,7 @@ void RunMod(void) {
             break;
     }
 
+out:
     DbpString("exiting");
     LEDsoff();
 }

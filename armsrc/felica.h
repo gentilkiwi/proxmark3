@@ -79,14 +79,19 @@ void Process18092Byte(felica_frame_t *f, uint8_t bt, uint32_t byte_start_time);
 void TransmitFor18092_AsReader(const uint8_t *frame, uint16_t len, const uint32_t *NYI_timing_NYI,
                                uint8_t power, uint8_t highspeed);
 bool WaitForFelicaReply(uint16_t maxbytes);
-void iso18092_setup(uint8_t fpga_minor_mode);
-bool iso18092_setup_ex(uint8_t fpga_minor_mode, uint32_t preserve_low_bytes);
+#if defined XC3 || defined PM5
+# define FELICA_BITSTREAM FPGA_BITSTREAM_HF
+#else
+# define FELICA_BITSTREAM FPGA_BITSTREAM_HF_FELICA
+#endif
+
+int iso18092_setup_ex(uint8_t fpga_minor_mode, uint32_t preserve_low_bytes);
 void felica_reset_frame_mode(void);
 void TransmitFor18092_AsReaderEx(const uint8_t *frame, uint16_t len, const uint32_t *NYI_timing_NYI,
                                  uint8_t power, uint8_t highspeed, bool reader2tag);
 
 void felica_sendraw(const PacketCommandNG *c);
-void felica_sniff(uint32_t samplesToSkip);
+bool felica_sniff(uint32_t samplesToSkip);
 void felica_dump_lite_s(void);
 
 #endif

@@ -992,6 +992,15 @@ static uint16_t sim14b_next_block(uint8_t *block, const uint8_t *ans, uint16_t a
     return len;
 }
 
+static bool iso14443b_load(void) {
+    s_field_on = false;
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_HF)) {
+        switch_off();
+        return false;
+    }
+    return true;
+}
+
 //-----------------------------------------------------------------------------
 // Main loop of simulated tag: receive commands from reader, decide what
 // response to send, and send it.
@@ -1011,7 +1020,10 @@ void SimulateIso14443bTag(const uint8_t *pupi, uint8_t flags) {
     LED_A_ON();
 
     // setup device.
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
+    if (!iso14443b_load()) {
+        reply_ng(CMD_HF_ISO14443B_SIMULATE, PM3_EIO, NULL, 0);
+        return;
+    }
 
     // connect Demodulated Signal to ADC:
     SetAdcMuxFor(ADC_MUXSEL_HIPKD);
@@ -2616,7 +2628,9 @@ int iso14443b_setup(void) {
     switch_off(); // disconnect raw
     SpinDelay(20);
 
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
+    if (!iso14443b_load()) {
+        return PM3_EIO;
+    }
 
     // allocate command receive buffer
     BigBuf_free();
@@ -2705,8 +2719,9 @@ int read_14b_srx_block(uint8_t blocknr, uint8_t *block) {
 }
 
 void read_14b_st_block(uint8_t blocknr) {
-    if (iso14443b_setup() != PM3_SUCCESS) {
-        reply_ng(CMD_HF_SRI_READ, PM3_EMALLOC, NULL, 0);
+    int setup_status = iso14443b_setup();
+    if (setup_status != PM3_SUCCESS) {
+        reply_ng(CMD_HF_SRI_READ, setup_status, NULL, 0);
         return;
     }
 
@@ -2753,12 +2768,14 @@ out:
  * DMA Buffer - ISO14443B_DMA_BUFFER_SIZE
  * Demodulated samples received - all the rest
  */
-void RAMFUNC SniffIso14443b(void) {
+int RAMFUNC SniffIso14443b(void) {
 
     LEDsoff();
     LED_A_ON();
 
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
+    if (!iso14443b_load()) {
+        return PM3_EIO;
+    }
 
     if (g_dbglevel >= DBG_INFO) {
         DbpString("Press " _GREEN_("pm3 button") " to abort sniffing");
@@ -2795,7 +2812,7 @@ void RAMFUNC SniffIso14443b(void) {
     if (FpgaSetupSscRxDmaRepeat((uint8_t *) dma->buf, DMA_BUFFER_SIZE) == false) {
         if (g_dbglevel > DBG_ERROR) DbpString("FpgaSetupSscRxDmaRepeat failed. Exiting");
         switch_off();
-        return;
+        return PM3_EIO;
     }
 
     // We won't start recording the frames that we acquire until we trigger;
@@ -2922,6 +2939,7 @@ void RAMFUNC SniffIso14443b(void) {
     Dbprintf("  DecodeReader posCount..%d", Uart.posCnt);
     Dbprintf("  Trace length..........." _YELLOW_("%d"), BigBuf_get_traceLen());
     DbpString("");
+    return PM3_SUCCESS;
 }
 
 static void iso14b_set_trigger(bool enable) {
@@ -3261,8 +3279,9 @@ void ST25TB_TearOff(const uint8_t *data) {
     // One-time full setup: loads FPGA bitstream, allocates demod buffers,
     // configures ADC mux and SSC. All subsequent field cycles use the
     // lightweight tearoff_field_on/off which skip the heavy initialization.
-    if (iso14443b_setup() != PM3_SUCCESS) {
-        reply_ng(CMD_HF_ISO14443B_ST25TB_TEAROFF, PM3_EMALLOC, NULL, 0);
+    int setup_status = iso14443b_setup();
+    if (setup_status != PM3_SUCCESS) {
+        reply_ng(CMD_HF_ISO14443B_ST25TB_TEAROFF, setup_status, NULL, 0);
         return;
     }
 
@@ -3409,16 +3428,17 @@ void ST25TB_TearOff(const uint8_t *data) {
 
 void SendRawCommand14443B(iso14b_raw_cmd_t *p) {
 
+    if ((p->flags & ISO14B_CONNECT) == ISO14B_CONNECT) {
+        int setup_status = iso14443b_setup();
+        if (setup_status != PM3_SUCCESS) {
+            reply_ng(CMD_HF_ISO14443B_COMMAND, setup_status, NULL, 0);
+            return;
+        }
+    }
+
     // turn on trigger (LED_A)
     if ((p->flags & ISO14B_REQUEST_TRIGGER) == ISO14B_REQUEST_TRIGGER) {
         iso14b_set_trigger(true);
-    }
-
-    if ((p->flags & ISO14B_CONNECT) == ISO14B_CONNECT) {
-        if (iso14443b_setup() != PM3_SUCCESS) {
-            reply_ng(CMD_HF_ISO14443B_COMMAND, PM3_EMALLOC, NULL, 0);
-            goto out;
-        }
     }
 
     // another command switched the field off or loaded another FPGA image

@@ -221,8 +221,11 @@ static void init_tag(void) {
     memset(g_tag.data, 0x00, sizeof(g_tag.data));
 }
 
-static void em4x70_setup_read(void) {
-    FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
+static bool em4x70_setup_read(uint16_t cmd) {
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_LF)) {
+        reply_ng(cmd, PM3_EIO, NULL, 0);
+        return false;
+    }
     FpgaWriteConfWord(FPGA_MAJOR_MODE_LF_ADC | FPGA_LF_ADC_READER_FIELD);
 
     // 50ms for the resonant antenna to settle.
@@ -248,6 +251,7 @@ static void em4x70_setup_read(void) {
 
     // Watchdog hit
     WDT_HIT();
+    return true;
 }
 
 static bool get_signalproperties(void) {
@@ -1461,7 +1465,7 @@ void em4x70_info(const em4x70_data_t *etd, bool ledcontrol) {
     g_deprecated_command_parity = false;
 
     init_tag();
-    em4x70_setup_read();
+    if (!em4x70_setup_read(CMD_LF_EM4X70_INFO)) return;
 
     // Find the Tag
     const bool found = get_signalproperties() && find_em4x70_tag();
@@ -1497,7 +1501,7 @@ void em4x70_write(const em4x70_data_t *etd, bool ledcontrol) {
     }
 
     init_tag();
-    em4x70_setup_read();
+    if (!em4x70_setup_read(CMD_LF_EM4X70_WRITE)) return;
 
     // Find the Tag
     if (get_signalproperties() && find_em4x70_tag()) {
@@ -1529,7 +1533,7 @@ void em4x70_unlock(const em4x70_data_t *etd, bool ledcontrol) {
     g_deprecated_command_parity = false;
 
     init_tag();
-    em4x70_setup_read();
+    if (!em4x70_setup_read(CMD_LF_EM4X70_UNLOCK)) return;
 
     // Find the Tag
     if (get_signalproperties() && find_em4x70_tag()) {
@@ -1574,7 +1578,7 @@ void em4x70_auth(const em4x70_data_t *etd, bool ledcontrol) {
     }
 
     init_tag();
-    em4x70_setup_read();
+    if (!em4x70_setup_read(CMD_LF_EM4X70_AUTH)) return;
 
     // Find the Tag
     if (get_signalproperties() && find_em4x70_tag()) {
@@ -1605,7 +1609,7 @@ void em4x70_brute(const em4x70_data_t *etd, bool ledcontrol) {
     }
 
     init_tag();
-    em4x70_setup_read();
+    if (!em4x70_setup_read(CMD_LF_EM4X70_BRUTE)) return;
 
     // Find the Tag
     if (get_signalproperties() && find_em4x70_tag()) {
@@ -1636,7 +1640,7 @@ void em4x70_write_pin(const em4x70_data_t *etd, bool ledcontrol) {
     }
 
     init_tag();
-    em4x70_setup_read();
+    if (!em4x70_setup_read(CMD_LF_EM4X70_SETPIN)) return;
 
     // Find the Tag
     if (get_signalproperties() && find_em4x70_tag()) {
@@ -1688,7 +1692,7 @@ void em4x70_write_key(const em4x70_data_t *etd, bool ledcontrol) {
     }
 
     init_tag();
-    em4x70_setup_read();
+    if (!em4x70_setup_read(CMD_LF_EM4X70_SETKEY)) return;
 
     // Find the Tag
     if (get_signalproperties() && find_em4x70_tag()) {

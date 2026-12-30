@@ -82,12 +82,28 @@ static uint8_t wipeC[] = { MIFARE_MAGICWIPEC };
 static uint8_t wupGDM1[] = { MIFARE_MAGIC_GDM_WUPC1 };
 static uint8_t wupGDM2[] = { MIFARE_MAGIC_GDM_WUPC2 };
 
-static bool mifare_wakeup_auth(struct Crypto1State *pcs, MifareWakeupType wakeup, uint8_t key_auth_cmd, uint8_t *key, uint8_t block_no) {
+// A flash dictionary already occupies BigBuf. Never reload the FPGA over it.
+static bool mifare_setup_ex(uint16_t cmd, bool preloaded) {
+    bool ready = preloaded ? iso14443a_setup_loaded(FPGA_HF_ISO14443A_READER_LISTEN, ISO14443A_DEFAULT_SETTLE_MS)
+                           : iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+    if (!ready && cmd) {
+        reply_ng(cmd, PM3_EIO, NULL, 0);
+    }
+    return ready;
+}
+
+static bool mifare_setup(uint16_t cmd) {
+    return mifare_setup_ex(cmd, false);
+}
+
+static int mifare_wakeup_auth(struct Crypto1State *pcs, MifareWakeupType wakeup, uint8_t key_auth_cmd, uint8_t *key, uint8_t block_no) {
     uint32_t cuid = 0;
     uint8_t receivedAnswer[MAX_MIFARE_FRAME_SIZE] = {0x00};
     uint8_t receivedAnswerPar[MAX_MIFARE_PARITY_SIZE] = {0x00};
 
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+    if (!iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN)) {
+        return PM3_EIO;
+    }
 
     clear_trace();
     set_tracing(true);
@@ -103,14 +119,14 @@ static bool mifare_wakeup_auth(struct Crypto1State *pcs, MifareWakeupType wakeup
         case MF_WAKE_WUPA: {
             if (iso14443a_select_cardEx(NULL, NULL, &cuid, true, 0, true, &WUPA_POLLING_PARAMETERS, false) == 0) {
                 if (g_dbglevel >= DBG_ERROR) Dbprintf("Can't select card");
-                return false;
+                return PM3_ESOFT;
             };
             break;
         }
         case MF_WAKE_REQA: {
             if (iso14443a_select_cardEx(NULL, NULL, &cuid, true, 0, true, &REQA_POLLING_PARAMETERS, false) == 0) {
                 if (g_dbglevel >= DBG_ERROR) Dbprintf("Can't select card");
-                return false;
+                return PM3_ESOFT;
             };
             break;
         }
@@ -118,7 +134,7 @@ static bool mifare_wakeup_auth(struct Crypto1State *pcs, MifareWakeupType wakeup
             ReaderTransmitBitsPar(wupC1, 7, NULL, NULL);
             if ((ReaderReceive(receivedAnswer, sizeof(receivedAnswer), receivedAnswerPar) == 0) || (receivedAnswer[0] != 0x0a)) {
                 if (g_dbglevel >= DBG_ERROR) Dbprintf("wupC1 error");
-                return false;
+                return PM3_ESOFT;
             }
 
             ReaderTransmit(wupC2, sizeof(wupC2), NULL);
@@ -131,7 +147,7 @@ static bool mifare_wakeup_auth(struct Crypto1State *pcs, MifareWakeupType wakeup
             ReaderTransmitBitsPar(wupC1, 7, NULL, NULL);
             if ((ReaderReceive(receivedAnswer, sizeof(receivedAnswer), receivedAnswerPar) == 0) || (receivedAnswer[0] != 0x0a)) {
                 if (g_dbglevel >= DBG_ERROR) Dbprintf("wupC1 error");
-                return false;
+                return PM3_ESOFT;
             }
             break;
         }
@@ -139,7 +155,7 @@ static bool mifare_wakeup_auth(struct Crypto1State *pcs, MifareWakeupType wakeup
             ReaderTransmitBitsPar(wupGDM1, 7, NULL, NULL);
             if ((ReaderReceive(receivedAnswer, sizeof(receivedAnswer), receivedAnswerPar) == 0) || (receivedAnswer[0] != 0x0a)) {
                 if (g_dbglevel >= DBG_ERROR) Dbprintf("wupGDM1 error");
-                return false;
+                return PM3_ESOFT;
             }
             ReaderTransmit(wupGDM2, sizeof(wupGDM2), NULL);
             if ((ReaderReceive(receivedAnswer, sizeof(receivedAnswer), receivedAnswerPar) == 0) || (receivedAnswer[0] != 0x0a)) {
@@ -154,11 +170,11 @@ static bool mifare_wakeup_auth(struct Crypto1State *pcs, MifareWakeupType wakeup
         uint64_t ui64key = bytes_to_num(key, 6);
         if (mifare_classic_authex_cmd(pcs, cuid, block_no, key_auth_cmd, ui64key, AUTH_FIRST, NULL, NULL, NULL, NULL, false, false)) {
             if (g_dbglevel >= DBG_ERROR) Dbprintf("Auth error");
-            return false;
+            return PM3_ESOFT;
         }
     }
 
-    return true;
+    return PM3_SUCCESS;
 }
 
 //-----------------------------------------------------------------------------
@@ -175,10 +191,8 @@ int16_t mifare_cmd_readblocks(MifareWakeupType wakeup, uint8_t key_auth_cmd, uin
 
     uint32_t timeout = iso14a_get_timeout();
 
-    int retval = PM3_SUCCESS;
-
-    if (mifare_wakeup_auth(pcs, wakeup, key_auth_cmd, key, block_no) == false) {
-        retval = PM3_ESOFT;
+    int retval = mifare_wakeup_auth(pcs, wakeup, key_auth_cmd, key, block_no);
+    if (retval != PM3_SUCCESS) {
         goto OUT;
     }
 
@@ -204,7 +218,7 @@ OUT:
     crypto1_deinit(pcs);
 
     iso14a_set_timeout(timeout);
-    FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
+    if (retval != PM3_EIO) FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
     LEDsoff();
     set_tracing(false);
     BigBuf_free_keep_EM();
@@ -223,10 +237,8 @@ int16_t mifare_cmd_writeblocks(MifareWakeupType wakeup, uint8_t key_auth_cmd, ui
     struct Crypto1State mpcs = {0, 0};
     struct Crypto1State *pcs = (key_auth_cmd == 0) ? NULL : &mpcs;;
 
-    int retval = PM3_SUCCESS;
-
-    if (mifare_wakeup_auth(pcs, wakeup, key_auth_cmd, key, block_no) == false) {
-        retval = PM3_ESOFT;
+    int retval = mifare_wakeup_auth(pcs, wakeup, key_auth_cmd, key, block_no);
+    if (retval != PM3_SUCCESS) {
         goto OUT;
     }
 
@@ -251,7 +263,7 @@ int16_t mifare_cmd_writeblocks(MifareWakeupType wakeup, uint8_t key_auth_cmd, ui
 OUT:
     crypto1_deinit(pcs);
 
-    FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
+    if (retval != PM3_EIO) FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
     LEDsoff();
     set_tracing(false);
     BigBuf_free_keep_EM();
@@ -270,7 +282,7 @@ void MifareReadSector(uint8_t sector_no, uint8_t key_type, uint8_t *key) {
     uint8_t outbuf[16 * 16];
     int16_t retval = mifare_cmd_readblocks(MF_WAKE_WUPA, MIFARE_AUTH_KEYA + (key_type & 0xF), key, ISO14443A_CMD_READBLOCK, block_no, num_blocks, outbuf);
 
-    reply_ng(CMD_HF_MIFARE_READSC, retval, outbuf, MIFARE_BLOCK_SIZE * num_blocks);
+    reply_ng(CMD_HF_MIFARE_READSC, retval, outbuf, retval == PM3_SUCCESS ? MIFARE_BLOCK_SIZE * num_blocks : 0);
 }
 
 static int MifareUFastRead0(void) {
@@ -354,7 +366,9 @@ void MifareU3PassAuth(mful_3passauth_t *packet) {
 
     mful_3passauth_resp_t rpayload; // nonces[] is nonce_buf_size
 
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+    if (!mifare_setup(CMD_HF_MIFAREU3P_AUTH)) {
+        return;
+    }
 
     clear_trace();
     set_tracing(true);
@@ -425,7 +439,9 @@ void MifareU3PassChkKeys(mful_3passchk_t *packet) {
 
     uint32_t auths = 0;
 
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+    if (!mifare_setup(CMD_HF_MIFAREU3P_CHKKEY)) {
+        return;
+    }
 
     LEDsoff();
     LED_A_ON();
@@ -512,7 +528,9 @@ void MifareUReadBlock(mful_readblock_t *packet) {
 
     LEDsoff();
     LED_A_ON();
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+    if (!mifare_setup(CMD_HF_MIFAREU_READBL)) {
+        return;
+    }
 
     clear_trace();
     set_tracing(true);
@@ -574,7 +592,9 @@ void MifareUReadCard(mful_readblock_t *packet) {
 
     LEDsoff();
     LED_A_ON();
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+    if (!mifare_setup(CMD_HF_MIFAREU_READCARD)) {
+        return;
+    }
 
     // free eventually allocated BigBuf memory
     BigBuf_free_keep_EM();
@@ -701,7 +721,9 @@ void MifareValue(const mf_value_t *payload) {
     struct Crypto1State *pcs;
     pcs = &mpcs;
 
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+    if (!mifare_setup(CMD_HF_MIFARE_VALUE)) {
+        return;
+    }
 
     clear_trace();
     set_tracing(true);
@@ -799,7 +821,9 @@ static void MifareUWriteBlockEx(mful_writeblock_t *packet, bool reply) {
 
     LEDsoff();
     LED_A_ON();
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+    if (!mifare_setup(CMD_HF_MIFAREU_WRITEBL)) {
+        return;
+    }
     clear_trace();
     set_tracing(true);
 
@@ -882,7 +906,9 @@ void MifareUWriteBlockCompat(mful_writeblock_t *packet) {
 
     LEDsoff();
     LED_A_ON();
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+    if (!mifare_setup(CMD_HF_MIFAREU_WRITEBL_COMPAT)) {
+        return;
+    }
 
     clear_trace();
     set_tracing(true);
@@ -935,7 +961,9 @@ void MifareUSetKey(mful_setkey_t *packet) {
     LED_A_ON();
     LED_B_OFF();
     LED_C_OFF();
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+    if (!mifare_setup(CMD_HF_MIFAREU_SETKEY)) {
+        return;
+    }
 
     clear_trace();
     set_tracing(true);
@@ -1059,8 +1087,8 @@ void MifareAcquireEncryptedNonces(const mf_acquire_nonces_t *payload) {
     BigBuf_Clear_keep_EM();
     set_tracing(false);
 
-    if (initialize) {
-        iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+    if (initialize && !mifare_setup(CMD_HF_MIFARE_ACQ_ENCRYPTED_NONCES)) {
+        return;
     }
 
     LED_C_ON();
@@ -1231,7 +1259,9 @@ int MifareAcquireStaticEncryptedNonces(uint32_t flags, const uint8_t *key, bool 
     BigBuf_Clear_keep_EM();
     set_tracing(false);
 
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+    if (!mifare_setup(reply ? CMD_HF_MIFARE_ACQ_STATIC_ENCRYPTED_NONCES : 0)) {
+        return PM3_EIO;
+    }
 
     LED_C_ON();
 
@@ -1511,7 +1541,9 @@ void MifareNested(uint8_t blockNo, uint8_t keyType, uint8_t targetBlockNo, uint8
 
     LED_A_ON();
     LED_C_OFF();
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+    if (!mifare_setup(CMD_HF_MIFARE_NESTED)) {
+        return;
+    }
 
     // free eventually allocated BigBuf memory
     BigBuf_free_keep_EM();
@@ -1753,7 +1785,9 @@ void MifareStaticNested(uint8_t blockNo, uint8_t keyType, uint8_t targetBlockNo,
     pcs = &mpcs;
 
     LED_A_ON();
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+    if (!mifare_setup(CMD_HF_MIFARE_STATIC_NESTED)) {
+        return;
+    }
 
     // free eventually allocated BigBuf memory
     BigBuf_free_keep_EM();
@@ -2284,10 +2318,14 @@ void MifareChkKeys_fast(const mf_chkkeys_fast_t *payload) {
 
     int oldbg = g_dbglevel;
 
+    bool preloaded = false;
 #ifdef WITH_FLASH
     if (use_flashmem) {
         // a bitstream download frees and clears BigBuf, do it before the dictionary goes there
-        FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_HF);
+        if (!iso14443a_prepare(CMD_HF_MIFARE_CHKKEYS_FAST)) {
+            return;
+        }
+        preloaded = true;
         BigBuf_free();
         uint32_t size = 0;
         if (exists_in_spiffs(MF_KEYS_FILE)) {
@@ -2326,7 +2364,11 @@ void MifareChkKeys_fast(const mf_chkkeys_fast_t *payload) {
     }
 #endif
 
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+    if (!mifare_setup_ex(CMD_HF_MIFARE_CHKKEYS_FAST, preloaded)) {
+        BigBuf_free_keep_EM();
+        BigBuf_Clear_keep_EM();
+        return;
+    }
 
     LEDsoff();
     LED_A_ON();
@@ -2717,7 +2759,10 @@ OUT:
             }
 
             // picks key A or B per block from the access bits
-            MifareECardLoad(sectorcnt, MF_KEY_A, NULL, NULL, NULL);
+            if (MifareECardLoad(sectorcnt, MF_KEY_A, NULL, NULL, NULL) == PM3_EIO) {
+                // The key list was already sent. Do not send a second reply.
+                if (oldbg >= DBG_ERROR) DbpString("FPGA unavailable for card load");
+            }
         }
     } else {
         // partial/none keys found, with the key table when there is room for it
@@ -2774,7 +2819,9 @@ void MifareChkKeys(uint8_t *datain, uint8_t reserved_mem) {
     LEDsoff();
     LED_A_ON();
 
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+    if (!mifare_setup_ex(CMD_HF_MIFARE_CHKKEYS, reserved_mem)) {
+        return;
+    }
 
     if (clearTrace)
         clear_trace();
@@ -2865,6 +2912,9 @@ void MifareChkKeys(uint8_t *datain, uint8_t reserved_mem) {
 void MifareChkKeys_file(uint8_t *fn) {
 
 #ifdef WITH_FLASH
+    if (!iso14443a_prepare(CMD_HF_MIFARE_CHKKEYS)) {
+        return;
+    }
     BigBuf_free();
 
     SpinOff(0);
@@ -2909,7 +2959,9 @@ void MifarePersonalizeUID(uint8_t keyType, uint8_t perso_option, uint64_t key) {
     struct Crypto1State *pcs;
     pcs = &mpcs;
 
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+    if (!mifare_setup(CMD_HF_MIFARE_PERSONALIZE_UID)) {
+        return;
+    }
     clear_trace();
     set_tracing(true);
 
@@ -3125,7 +3177,9 @@ int MifareECardLoad(uint8_t sectorcnt, uint8_t keytype, uint8_t *key, uint8_t *l
     }
 
     LED_A_ON();
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+    if (!mifare_setup(0)) {
+        return PM3_EIO;
+    }
 
     clear_trace();
     set_tracing(true);
@@ -3364,7 +3418,7 @@ typedef struct {
 } mfdump_state_t;
 
 // one read attempt, what a CMD_HF_MIFARE_READBL does, but reusing an open session
-static bool mfdump_read(mfdump_state_t *st, uint8_t sector, uint8_t blockno, uint8_t kt, const uint8_t *key, uint8_t *data) {
+static int mfdump_read(mfdump_state_t *st, uint8_t sector, uint8_t blockno, uint8_t kt, const uint8_t *key, uint8_t *data) {
 
     uint64_t ui64key = bytes_to_num(key, 6);
 
@@ -3388,10 +3442,12 @@ static bool mfdump_read(mfdump_state_t *st, uint8_t sector, uint8_t blockno, uin
             // card stuck, power cycle it like the field drop between two READBL did
             FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
             SpinDelay(10);
-            iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+            if (!iso14443a_setup_loaded(FPGA_HF_ISO14443A_READER_LISTEN, ISO14443A_DEFAULT_SETTLE_MS)) {
+                return PM3_EIO;
+            }
 
             if (iso14443a_select_cardEx(st->uid, NULL, &st->cuid, true, 0, true, &WUPA_POLLING_PARAMETERS, false) == 0) {
-                return false;
+                return PM3_ESOFT;
             }
         }
 
@@ -3399,7 +3455,7 @@ static bool mfdump_read(mfdump_state_t *st, uint8_t sector, uint8_t blockno, uin
         st->selected = false;
 
         if (mifare_classic_auth(st->pcs, st->cuid, blockno, kt, ui64key, AUTH_FIRST)) {
-            return false;
+            return PM3_ESOFT;
         }
 
         st->session = true;
@@ -3412,11 +3468,11 @@ static bool mfdump_read(mfdump_state_t *st, uint8_t sector, uint8_t blockno, uin
     iso14a_set_timeout((256 * 16 * (1 << 7)) / (8 * 16));
 
     if (mifare_classic_readblock(st->pcs, blockno, data) == 0) {
-        return true;
+        return PM3_SUCCESS;
     }
 
     st->session = false;
-    return false;
+    return PM3_ESOFT;
 }
 
 //-----------------------------------------------------------------------------
@@ -3439,7 +3495,9 @@ void MifareDump(mf_dump_t *payload) {
 
     LEDsoff();
     LED_A_ON();
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+    if (!mifare_setup(CMD_HF_MIFARE_DUMP)) {
+        return;
+    }
 
     BigBuf_free_keep_EM();
     clear_trace();
@@ -3487,7 +3545,12 @@ void MifareDump(mf_dump_t *payload) {
         uint8_t kt = MF_KEY_A;
         bool acl_ok = false;
         for (uint8_t tries = 0; tries < retries; tries++) {
-            if (mfdump_read(&st, s, first + nblk - 1, kt, keys[kt], data)) {
+            int status = mfdump_read(&st, s, first + nblk - 1, kt, keys[kt], data);
+            if (status == PM3_EIO) {
+                retval = status;
+                goto out;
+            }
+            if (status == PM3_SUCCESS) {
                 for (uint8_t n = 0; n < ARRAYLEN(rights); n++) {
                     rights[n] = mfec_ac_cond(data, n);
                 }
@@ -3527,7 +3590,12 @@ void MifareDump(mf_dump_t *payload) {
                 // only key B would work
                 uint8_t use = ((ac == 3) || (ac == 5)) ? MF_KEY_B : kt;
 
-                if (mfdump_read(&st, s, blockno, use, keys[use], data)) {
+                int status = mfdump_read(&st, s, blockno, use, keys[use], data);
+                if (status == PM3_EIO) {
+                    retval = status;
+                    goto out;
+                }
+                if (status == PM3_SUCCESS) {
                     memcpy(dataout + (blockno * MIFARE_BLOCK_SIZE), data, MIFARE_BLOCK_SIZE);
                     resp.block_status[blockno] = MFDUMP_BLOCK_OK | ((use == MF_KEY_B) ? MFDUMP_BLOCK_KEYB : 0);
                     break;
@@ -3549,7 +3617,7 @@ out:
 
     iso14a_set_timeout(st.timeout);
     crypto1_deinit(st.pcs);
-    FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
+    if (retval != PM3_EIO) FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
 
     reply_ng(CMD_HF_MIFARE_DUMP, retval, (uint8_t *)&resp, sizeof(resp));
 
@@ -3574,7 +3642,7 @@ out:
 // bit 7 - use USCUID/GDM (20/23) magic wakeup
 //-----------------------------------------------------------------------------
 
-void MifareCSetBlock(uint32_t arg0, uint32_t arg1, uint8_t *datain) {
+bool MifareCSetBlock(uint32_t arg0, uint32_t arg1, uint8_t *datain) {
 
     // params
     uint8_t workFlags = arg0;
@@ -3596,7 +3664,9 @@ void MifareCSetBlock(uint32_t arg0, uint32_t arg1, uint8_t *datain) {
     if (workFlags & MAGIC_INIT) {
         LED_A_ON();
         LED_B_OFF();
-        iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+        if (!mifare_setup(CMD_HF_MIFARE_CSETBL)) {
+            return false;
+        }
         clear_trace();
         set_tracing(true);
     }
@@ -3691,9 +3761,10 @@ void MifareCSetBlock(uint32_t arg0, uint32_t arg1, uint8_t *datain) {
 
     if (workFlags & MAGIC_OFF)
         OnSuccessMagic();
+    return isOK;
 }
 
-void MifareCGetBlock(uint32_t arg0, uint32_t arg1, uint8_t *datain) {
+bool MifareCGetBlock(uint32_t arg0, uint32_t arg1, uint8_t *datain) {
 
     uint8_t workFlags = arg0;
     uint8_t blockNo = arg1;
@@ -3713,7 +3784,9 @@ void MifareCGetBlock(uint32_t arg0, uint32_t arg1, uint8_t *datain) {
     if (workFlags & MAGIC_INIT) {
         LED_A_ON();
         LED_B_OFF();
-        iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+        if (!mifare_setup((workFlags & MAGIC_DATAIN) ? 0 : CMD_HF_MIFARE_CGETBL)) {
+            return false;
+        }
         clear_trace();
         set_tracing(true);
     }
@@ -3783,23 +3856,25 @@ void MifareCGetBlock(uint32_t arg0, uint32_t arg1, uint8_t *datain) {
     }
 
     iso14a_set_timeout(timeout);
+    return isOK;
 }
 
 // field reset, 2x the ISO14443-3 minimums (5.1 ms off, 5 ms guard time)
-static void mf_reset_card(void) {
+static bool mf_reset_card(void) {
     FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
     SpinDelay(10);
-    iso14443a_setup_ex(FPGA_HF_ISO14443A_READER_LISTEN, 10);
+    return iso14443a_setup_loaded(FPGA_HF_ISO14443A_READER_LISTEN, 10);
 }
 
 // OTP 2.0 has a hard prng and sends its nT in the earliest FDT slot, like an ATQA.
 // Other measured cards need about 3 slots or more.
-static bool mf_detect_otp2(void) {
+// Detection helpers return 1 for a match, 0 for no match, PM3_EIO for a lost FPGA.
+static int mf_detect_otp2(void) {
     uint8_t resp[MAX_MIFARE_FRAME_SIZE] = {0x00};
     uint8_t par[MAX_MIFARE_PARITY_SIZE] = {0x00};
 
     for (uint8_t i = 0; i < 4; i++) {
-        mf_reset_card();
+        if (!mf_reset_card()) return PM3_EIO;
 
         if (GetATQA(resp, sizeof(resp), par, &WUPA_POLLING_PARAMETERS) != 2) {
             return false;
@@ -3830,7 +3905,7 @@ static bool mf_detect_otp2(void) {
 
 // Magic wakeups carry no UID, any card in the field can answer.
 // With a UID lock, block 0 tells if it was the locked card.  Resets the field.
-static bool mf_wup_is_locked_card(uint8_t *wup1, uint8_t *wup2, uint8_t wup2_len) {
+static int mf_wup_is_locked_card(uint8_t *wup1, uint8_t *wup2, uint8_t wup2_len) {
     const iso14a_enum_card_t *lock = iso14a_get_uid_lock();
     if (lock == NULL) {
         return true;
@@ -3843,7 +3918,7 @@ static bool mf_wup_is_locked_card(uint8_t *wup1, uint8_t *wup2, uint8_t wup2_len
 
     // second try without wup2, gen1b does not know it
     for (uint8_t i = 0; i < 2 && found == false; i++) {
-        mf_reset_card();
+        if (!mf_reset_card()) return PM3_EIO;
         ReaderTransmitBitsPar(wup1, 7, NULL, NULL);
         if (ReaderReceive(resp, sizeof(resp), par) == 0) {
             continue;
@@ -3869,7 +3944,7 @@ static bool mf_wup_is_locked_card(uint8_t *wup1, uint8_t *wup2, uint8_t wup2_len
         }
     }
 
-    mf_reset_card();
+    if (!mf_reset_card()) return PM3_EIO;
     if (found == false && g_dbglevel >= DBG_INFO) {
         DbpString("Magic wakeup not answered by this card, ignored");
     }
@@ -3888,6 +3963,10 @@ void MifareCIdent(bool is_mfc, uint8_t keytype, uint8_t *key) {
     uint8_t gen4GetConf[8] = {GEN_4GTU_CMD, 0x00, 0x00, 0x00, 0x00, GEN_4GTU_GETCNF, 0, 0};
     uint8_t superGen1[9] = {0x0A, 0x00, 0x00, 0xA6, 0xB0, 0x00, 0x10, 0x14, 0x1D};
     uint8_t uid[10];
+    if (!iso14443a_setup_ex(FPGA_HF_ISO14443A_READER_LISTEN, 10)) {
+        reply_ng(CMD_HF_MIFARE_CIDENT, PM3_EIO, NULL, 0);
+        return;
+    }
     uint8_t *par = BigBuf_calloc(MAX_PARITY_SIZE);
     uint8_t *buf = BigBuf_calloc(MAX_FRAME_SIZE);
     iso14a_card_select_t *card = (iso14a_card_select_t *) BigBuf_calloc(sizeof(iso14a_card_select_t));
@@ -3905,11 +3984,11 @@ void MifareCIdent(bool is_mfc, uint8_t keytype, uint8_t *key) {
     uint32_t cuid = 0;
     int res = 0;
 
-    iso14443a_setup_ex(FPGA_HF_ISO14443A_READER_LISTEN, 10);
-
     // Generation 1 test
     ReaderTransmitBitsPar(wupC1, 7, NULL, NULL);
-    if (ReaderReceive(rec, 1, recpar) && (rec[0] == 0x0A) && mf_wup_is_locked_card(wupC1, wupC2, sizeof(wupC2))) {
+    res = (ReaderReceive(rec, 1, recpar) && (rec[0] == 0x0A)) ? mf_wup_is_locked_card(wupC1, wupC2, sizeof(wupC2)) : 0;
+    if (res == PM3_EIO) goto fpga_error;
+    if (res) {
 
         if (iso14a_get_uid_lock()) {
             // the check above reset the card
@@ -3941,7 +4020,7 @@ void MifareCIdent(bool is_mfc, uint8_t keytype, uint8_t *key) {
         }
     }
 
-    mf_reset_card();
+    if (!mf_reset_card()) goto fpga_error;
 
     res = iso14443a_select_card(uid, NULL, &cuid, true, 0, true);
     if (res) {
@@ -3956,11 +4035,11 @@ void MifareCIdent(bool is_mfc, uint8_t keytype, uint8_t *key) {
     }
 
     // reset card
-    mf_reset_card();
+    if (!mf_reset_card()) goto fpga_error;
     // Use special magic detection function that always attempts RATS regardless of SAK
     res = iso14443a_select_card_for_magic(uid, card, &cuid, true, 0);
     if (res) {
-        mf_reset_card();
+        if (!mf_reset_card()) goto fpga_error;
         if (cuid == 0xAA55C396) {
             flag |= MAGIC_FLAG_GEN_UNFUSED;
         }
@@ -4003,7 +4082,7 @@ void MifareCIdent(bool is_mfc, uint8_t keytype, uint8_t *key) {
 
             // check for super card gen2
             // not available after RATS, reset card before executing
-            mf_reset_card();
+            if (!mf_reset_card()) goto fpga_error;
 
             res = iso14443a_select_card(uid, NULL, &cuid, true, 0, true);
             if (res) {
@@ -4019,7 +4098,7 @@ void MifareCIdent(bool is_mfc, uint8_t keytype, uint8_t *key) {
 
     if (is_mfc == false) {
         // magic ntag test
-        mf_reset_card();
+        if (!mf_reset_card()) goto fpga_error;
 
         res = iso14443a_select_card(uid, NULL, &cuid, true, 0, true);
         if (res == 2) {
@@ -4041,7 +4120,7 @@ void MifareCIdent(bool is_mfc, uint8_t keytype, uint8_t *key) {
         // if we do get an ACK, we immediately abort to ensure nothing is ever actually written
         // only perform test if we haven't already identified Gen2.  No need test if we have a positive identification already
         if (isGen2 == false) {
-            mf_reset_card();
+            if (!mf_reset_card()) goto fpga_error;
 
             res = iso14443a_select_card(uid, NULL, &cuid, true, 0, true);
             if (res) {
@@ -4060,7 +4139,7 @@ void MifareCIdent(bool is_mfc, uint8_t keytype, uint8_t *key) {
         }
 
         // magic MFC Gen3 test 1
-        mf_reset_card();
+        if (!mf_reset_card()) goto fpga_error;
 
         res = iso14443a_select_card(uid, NULL, &cuid, true, 0, true);
         if (res) {
@@ -4072,7 +4151,7 @@ void MifareCIdent(bool is_mfc, uint8_t keytype, uint8_t *key) {
         }
 
         // magic MFC Gen4 GDM magic auth test
-        mf_reset_card();
+        if (!mf_reset_card()) goto fpga_error;
 
         res = iso14443a_select_card(uid, NULL, &cuid, true, 0, true);
         if (res) {
@@ -4084,12 +4163,14 @@ void MifareCIdent(bool is_mfc, uint8_t keytype, uint8_t *key) {
         }
 
         // OTP 2.0 test
-        if (mf_detect_otp2()) {
+        res = mf_detect_otp2();
+        if (res == PM3_EIO) goto fpga_error;
+        if (res) {
             flag |= MAGIC_FLAG_OTP2;
         }
 
         // QL88 test
-        mf_reset_card();
+        if (!mf_reset_card()) goto fpga_error;
 
         res = iso14443a_select_card(uid, NULL, &cuid, true, 0, true);
         if (res) {
@@ -4103,7 +4184,9 @@ void MifareCIdent(bool is_mfc, uint8_t keytype, uint8_t *key) {
 
     // GDM alt magic wakeup (20)
     ReaderTransmitBitsPar(wupGDM1, 7, NULL, NULL);
-    if (ReaderReceive(rec, 1, recpar) && (rec[0] == 0x0a) && mf_wup_is_locked_card(wupGDM1, wupGDM2, sizeof(wupGDM2))) {
+    res = (ReaderReceive(rec, 1, recpar) && (rec[0] == 0x0a)) ? mf_wup_is_locked_card(wupGDM1, wupGDM2, sizeof(wupGDM2)) : 0;
+    if (res == PM3_EIO) goto fpga_error;
+    if (res) {
         flag |= MAGIC_FLAG_GDM_WUP_20;
     }
 
@@ -4111,6 +4194,11 @@ void MifareCIdent(bool is_mfc, uint8_t keytype, uint8_t *key) {
     // turns off
     OnSuccessMagic();
     BigBuf_free_keep_EM();
+    return;
+
+fpga_error:
+    BigBuf_free_keep_EM();
+    reply_ng(CMD_HF_MIFARE_CIDENT, PM3_EIO, NULL, 0);
 }
 
 void MifareHasStaticNonce(void) {
@@ -4127,7 +4215,9 @@ void MifareHasStaticNonce(void) {
     struct Crypto1State *pcs;
     pcs = &mpcs;
 
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+    if (!mifare_setup(CMD_HF_MIFARE_STATIC_NONCE)) {
+        return;
+    }
 
     uint8_t counter = 0;
     for (uint8_t i = 0; i < 3; i++) {
@@ -4195,7 +4285,10 @@ void MifareHasStaticEncryptedNonce(uint8_t block_no, uint8_t key_type, uint8_t *
     struct Crypto1State *pcs;
     pcs = &mpcs;
 
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+    if (!iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN)) {
+        retval = PM3_EIO;
+        goto OUT;
+    }
 
     uint8_t first_nt_counter = 0;
     uint8_t first_nt_repetition_counter = 0;
@@ -4245,7 +4338,10 @@ void MifareHasStaticEncryptedNonce(uint8_t block_no, uint8_t key_type, uint8_t *
                     // some cards need longer than mf_reset_card() to see effect on nT
                     FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
                     SpinDelay(150);
-                    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+                    if (!iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN)) {
+                        retval = PM3_EIO;
+                        goto OUT;
+                    }
                 }
 
                 if (g_dbglevel >= DBG_EXTENDED) {
@@ -4379,7 +4475,7 @@ OUT:
 
     reply_ng(CMD_HF_MIFARE_STATIC_ENCRYPTED_NONCE, retval, data, sizeof(data));
     // turns off
-    OnSuccessMagic();
+    if (retval != PM3_EIO) OnSuccessMagic();
     BigBuf_free_keep_EM();
 }
 
@@ -4425,6 +4521,11 @@ int DoGen3Cmd(uint8_t *cmd, uint8_t cmd_len) {
 void MifareGen3UID(uint8_t uidlen, uint8_t *uid) {
     int retval = PM3_SUCCESS;
     uint8_t uid_cmd[5] = { 0x90, 0xfb, 0xcc, 0xcc, 0x07 };
+    LEDsoff();
+    if (!mifare_setup(CMD_HF_MIFARE_GEN3UID)) {
+        return;
+    }
+
     uint8_t *old_uid = BigBuf_calloc(10);
     uint8_t *cmd = BigBuf_calloc(sizeof(uid_cmd) + uidlen + 2);
     iso14a_card_select_t *card_info = (iso14a_card_select_t *) BigBuf_calloc(sizeof(iso14a_card_select_t));
@@ -4432,12 +4533,11 @@ void MifareGen3UID(uint8_t uidlen, uint8_t *uid) {
     if (old_uid == NULL || cmd == NULL || card_info == NULL) {
         if (g_dbglevel >= DBG_ERROR) DbpString("Gen3 UID: failed to allocate buffers");
         reply_ng(CMD_HF_MIFARE_GEN3UID, PM3_EMALLOC, NULL, 0);
+        OnSuccessMagic();
         BigBuf_free_keep_EM();
         return;
     }
 
-    LEDsoff();
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
     clear_trace();
     set_tracing(true);
 
@@ -4469,6 +4569,11 @@ void MifareGen3Blk(uint8_t block_len, uint8_t *block) {
     int retval = PM3_SUCCESS;
     uint8_t block_cmd[5] = { 0x90, 0xf0, 0xcc, 0xcc, 0x10 };
     uint8_t cmdlen = sizeof(block_cmd) + MIFARE_BLOCK_SIZE + CRC16_SIZE;
+    LEDsoff();
+    if (!mifare_setup(CMD_HF_MIFARE_GEN3BLK)) {
+        return;
+    }
+
     uint8_t *cmd = BigBuf_calloc(cmdlen);
 
     iso14a_card_select_t *card_info = (iso14a_card_select_t *) BigBuf_calloc(sizeof(iso14a_card_select_t));
@@ -4476,12 +4581,11 @@ void MifareGen3Blk(uint8_t block_len, uint8_t *block) {
     if (cmd == NULL || card_info == NULL) {
         if (g_dbglevel >= DBG_ERROR) DbpString("Gen3 blk: failed to allocate buffers");
         reply_ng(CMD_HF_MIFARE_GEN3BLK, PM3_EMALLOC, NULL, 0);
+        OnSuccessMagic();
         BigBuf_free_keep_EM();
         return;
     }
 
-    LEDsoff();
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
     clear_trace();
     set_tracing(true);
 
@@ -4540,7 +4644,9 @@ OUT:
 void MifareGen3Freez(void) {
 
     LEDsoff();
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+    if (!mifare_setup(CMD_HF_MIFARE_GEN3FREEZ)) {
+        return;
+    }
     clear_trace();
     set_tracing(true);
 
@@ -4568,6 +4674,10 @@ void MifareG4ReadBlk(uint8_t blockno, uint8_t *pwd, uint8_t workFlags) {
     int res = 0;
     int retval = PM3_SUCCESS;
 
+    if (setup && !iso14443a_prepare(CMD_HF_MIFARE_G4_RDBL)) {
+        return;
+    }
+
     uint8_t *buf = BigBuf_calloc(PM3_CMD_DATA_SIZE);
     if (buf == NULL) {
         retval = PM3_EMALLOC;
@@ -4582,7 +4692,10 @@ void MifareG4ReadBlk(uint8_t blockno, uint8_t *pwd, uint8_t workFlags) {
 
     if (setup) {
         LEDsoff();
-        iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+        if (!iso14443a_setup_loaded(FPGA_HF_ISO14443A_READER_LISTEN, ISO14443A_DEFAULT_SETTLE_MS)) {
+            retval = PM3_EIO;
+            goto OUT;
+        }
         clear_trace();
         set_tracing(true);
 
@@ -4625,7 +4738,7 @@ OUT:
     reply_ng(CMD_HF_MIFARE_G4_RDBL, retval, buf, res);
 
     // turns off
-    if (done || retval != 0) {
+    if (retval != PM3_EIO && (done || retval != PM3_SUCCESS)) {
         FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
     }
 
@@ -4643,6 +4756,10 @@ void MifareG4WriteBlk(uint8_t blockno, uint8_t *pwd, uint8_t *data, uint8_t work
 
     int res = 0;
     int retval = PM3_SUCCESS;
+
+    if (setup && !iso14443a_prepare(CMD_HF_MIFARE_G4_WRBL)) {
+        return;
+    }
 
     uint8_t *buf = BigBuf_calloc(PM3_CMD_DATA_SIZE);
     if (buf == NULL) {
@@ -4664,7 +4781,10 @@ void MifareG4WriteBlk(uint8_t blockno, uint8_t *pwd, uint8_t *data, uint8_t work
 
     if (setup) {
         LEDsoff();
-        iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+        if (!iso14443a_setup_loaded(FPGA_HF_ISO14443A_READER_LISTEN, ISO14443A_DEFAULT_SETTLE_MS)) {
+            retval = PM3_EIO;
+            goto OUT;
+        }
         clear_trace();
         set_tracing(true);
 
@@ -4708,7 +4828,7 @@ void MifareG4WriteBlk(uint8_t blockno, uint8_t *pwd, uint8_t *data, uint8_t work
 OUT:
     reply_ng(CMD_HF_MIFARE_G4_WRBL, retval, buf, res);
     // turns off
-    if (done || retval != 0) {
+    if (retval != PM3_EIO && (done || retval != PM3_SUCCESS)) {
         FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
     }
 
@@ -4727,6 +4847,11 @@ void MifareSetMod(uint8_t *datain) {
 
     // variables
     int8_t isOK = PM3_EUNDEF;       // reply_ng() takes int8_t, match it
+    LEDsoff();
+    if (!mifare_setup(CMD_HF_MIFARE_SETMOD)) {
+        return;
+    }
+
     uint8_t *uid = BigBuf_calloc(10);
 
     uint32_t cuid = 0;
@@ -4739,12 +4864,11 @@ void MifareSetMod(uint8_t *datain) {
     if (uid == NULL || buf == NULL || par == NULL) {
         if (g_dbglevel >= DBG_ERROR) DbpString("SetMod: failed to allocate buffers");
         reply_ng(CMD_HF_MIFARE_SETMOD, PM3_EMALLOC, NULL, 0);
+        OnSuccessMagic();
         BigBuf_free_keep_EM();
         return;
     }
 
-    LEDsoff();
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
 
     clear_trace();
     set_tracing(true);
@@ -4805,11 +4929,12 @@ void MifareU_Otp_Tearoff(uint8_t blno, uint32_t tearoff_time, uint8_t *data_test
         tearoff_time = 65535;
     }
 
+    LEDsoff();
+    if (!mifare_setup(CMD_HF_MFU_OTP_TEAROFF)) {
+        return;
+    }
     g_tearoff_delay_us = tearoff_time;
     g_tearoff_enabled = true;
-
-    LEDsoff();
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
     clear_trace();
     set_tracing(true);
 

@@ -46,7 +46,7 @@ void ModInfo(void) {
 void RunMod(void) {
     StandAloneMode();
     Dbprintf(">>  LF HID proxII bruteforce v2 a.k.a Prox2Brute Started <<");
-    FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_LF)) return;
     uint32_t high = 0;
 
     uint32_t fac = FACILITY_CODE, cardnum = 0;
@@ -88,7 +88,7 @@ void RunMod(void) {
                  fac, cardnum, high, low);
 
         // Start simulating an HID TAG, with high/low values, no led control and 20000 cycles timeout
-        CmdHIDsimTAGEx(0, high, low, 0, false, 20000);
+        if (CmdHIDsimTAGEx(0, high, low, 0, false, 20000) == PM3_EIO) break;
 
         // switch leds to be able to know (aproximatly) which card number worked (64 tries loop)
         LED_A_INV(); // switch led A every try

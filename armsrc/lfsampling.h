@@ -37,9 +37,9 @@ uint16_t doCotagAcquisitionManchester(uint8_t *dest, uint16_t destlen);
 
 /**
 * Initializes the FPGA for reader-mode (field on), and acquires the samples.
-* @return number of bits sampled
+* @return number of bits sampled or PM3_EIO on FPGA load failure
 **/
-uint32_t SampleLF(bool verbose, uint32_t sample_size, bool ledcontrol, bool cotag);
+int SampleLF(bool verbose, uint32_t sample_size, bool ledcontrol, bool cotag);
 
 /**
  * Do LF sampling and send samples to the USB
@@ -54,9 +54,9 @@ int ReadLF_realtime(bool reader_field, bool cotag, uint32_t sample_limit);
 
 /**
 * Initializes the FPGA for sniff-mode (field off), and acquires the samples.
-* @return number of bits sampled
+* @return number of bits sampled or PM3_EIO on FPGA load failure
 **/
-uint32_t SniffLF(bool verbose, uint32_t sample_size, bool ledcontrol);
+int SniffLF(bool verbose, uint32_t sample_size, bool ledcontrol);
 
 uint32_t DoAcquisition(uint8_t decimation, uint8_t bits_per_sample, bool avg, int16_t trigger_threshold,
                        bool verbose, uint32_t sample_size, uint32_t cancel_after, int32_t samples_to_skip, bool ledcontrol);
@@ -99,7 +99,9 @@ uint8_t *getSampleBuffer(void);
 *                  0 or 95 ==> 125 kHz
 *
 **/
-void LFSetupFPGAForADC(int divisor, bool reader_field);
+bool LFSetupFPGAForADC(int divisor, bool reader_field);
+// For callers that already loaded the LF bitstream.
+void LFConfigureADC(int divisor, bool reader_field);
 
 /**
  * Called from the USB-handler to set the sampling configuration

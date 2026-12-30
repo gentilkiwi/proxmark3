@@ -513,7 +513,9 @@ void SimulateHIDConfigCard(const hid_sim_payload_t *payload) {
     uint8_t receivedCmdPar[MAX_PARITY_SIZE];
 
     // the HF image before any allocation: its download frees and clears BigBuf
-    FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_HF);
+    if (!iso14443a_prepare(CMD_HF_HIDCONFIG_SIM)) {
+        return;
+    }
 
     BigBuf_free_keep_EM();
 
@@ -554,7 +556,9 @@ void SimulateHIDConfigCard(const hid_sim_payload_t *payload) {
         return;
     }
 
-    iso14443a_setup(FPGA_HF_ISO14443A_TAGSIM_LISTEN);
+    if (!iso14443a_start_tag(CMD_HF_HIDCONFIG_SIM)) {
+        return;
+    }
     iso14a_set_timeout(201400);
 
     int len = 0;
@@ -683,7 +687,7 @@ void SimulateHIDConfigCard(const hid_sim_payload_t *payload) {
 // HID Config Card sniff with optional A0 D4 jamming
 // ---------------------------------------------------------------------------
 
-void SniffHIDConfigCard(const hid_sniff_payload_t *payload) {
+int SniffHIDConfigCard(const hid_sniff_payload_t *payload) {
     // Configure jam pattern and response before entering the sniff loop.
     if (payload->apdu_len > 0 && payload->apdu_len <= HID_JAM_MAX_APDU) {
         memcpy(s_jam_apdu, payload->apdu, payload->apdu_len);
@@ -700,5 +704,5 @@ void SniffHIDConfigCard(const hid_sniff_payload_t *payload) {
     // Delegate to SniffIso14443a.
     // When param bit 0x04 is set, SniffIso14443a calls hid_config_card_jam()
     // inline after each decoded reader frame (see iso14443a.c).
-    SniffIso14443a(payload->param);
+    return SniffIso14443a(payload->param);
 }

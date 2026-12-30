@@ -218,7 +218,7 @@ static int fullsim_mode(void) {
         Dbprintf("loaded " _GREEN_(HF_ICLASS_FULLSIM_ORIG_BIN) " ( %u bytes )", fsize);
     }
 
-    iclass_simulate(ICLASS_SIM_MODE_FULL, 0, false, false, NULL, NULL, NULL);
+    if (!iclass_simulate(ICLASS_SIM_MODE_FULL, 0, false, false, NULL, NULL, NULL)) return PM3_EIO;
 
     LED_B_ON();
     rdv40_spiffs_lazy_mount();
@@ -245,7 +245,11 @@ static int reader_attack_mode(void) {
         return PM3_EMALLOC;
     }
 
-    iclass_simulate(ICLASS_SIM_MODE_READER_ATTACK, NUM_CSNS, false, false, csns, mac_responses, &mac_response_len);
+    if (FpgaGetCurrent() != FPGA_BITSTREAM_HF_15 ||
+            !iclass_simulate(ICLASS_SIM_MODE_READER_ATTACK, NUM_CSNS, false, false, csns, mac_responses, &mac_response_len)) {
+        BigBuf_free();
+        return PM3_EIO;
+    }
 
     if (mac_response_len > 0) {
 
@@ -333,7 +337,10 @@ static int reader_dump_mode(void) {
         };
         memcpy(auth.key, legacy_aa1_key, sizeof(auth.key));
 
-        Iso15693InitReader();
+        if (FpgaGetCurrent() != FPGA_BITSTREAM_HF_15 || !Iso15693InitReader()) {
+            BigBuf_free();
+            return PM3_EIO;
+        }
         set_tracing(false);
 
 
@@ -473,7 +480,10 @@ static int dump_sim_mode(void) {
         };
         memcpy(auth.key, legacy_aa1_key, sizeof(auth.key));
 
-        Iso15693InitReader();
+        if (FpgaGetCurrent() != FPGA_BITSTREAM_HF_15 || !Iso15693InitReader()) {
+            BigBuf_free();
+            return PM3_EIO;
+        }
         set_tracing(false);
 
 
@@ -593,7 +603,7 @@ static int dump_sim_mode(void) {
     }
 
     Dbprintf("simming " _GREEN_(HF_ICALSSS_READSIM_TEMP_BIN));
-    iclass_simulate(ICLASS_SIM_MODE_FULL, 0, false, false, NULL, NULL, NULL);
+    if (!iclass_simulate(ICLASS_SIM_MODE_FULL, 0, false, false, NULL, NULL, NULL)) return PM3_EIO;
 
     LED_B_ON();
     rdv40_spiffs_lazy_mount();
@@ -623,7 +633,7 @@ static int config_sim_mode(void) {
 
         if (res == SPIFFS_OK) {
             Dbprintf("loaded " _GREEN_("%s") " ( %u bytes ) to emulator memory", cc_files[i], fsize);
-            iclass_simulate(ICLASS_SIM_MODE_FULL, 0, false, false, NULL, NULL, NULL);
+            if (!iclass_simulate(ICLASS_SIM_MODE_FULL, 0, false, false, NULL, NULL, NULL)) return PM3_EIO;
         }
     }
 
@@ -643,7 +653,7 @@ void RunMod(void) {
         mode = bb[0];
     }
 
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF_15);
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_HF_15)) return;
     BigBuf_Clear_ext(false);
 
     StandAloneMode();
@@ -731,16 +741,17 @@ void RunMod(void) {
             case ICE_STATE_READ_SIM: {
                 DbpString("-=[ enter " _CYAN_("`read & sim`") " mode, read cards, then sim after button press ]=-");
                 DbpString("Entering reader dump mode");
-                reader_dump_mode();
+                if (reader_dump_mode() == PM3_EIO) goto out;
                 SpinDelay(1200); // debounce button press
                 DbpString("Entering fullsim mode");
-                fullsim_mode();
+                if (fullsim_mode() == PM3_EIO) goto out;
                 DbpString("Exiting fullsim mode");
                 LEDsoff();
             }
         }
     }
 
+out:
     switch_off();
     Dbprintf("-=[ exit ]=-");
 }

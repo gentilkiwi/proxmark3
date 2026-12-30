@@ -95,8 +95,8 @@ void ModInfo(void) {
 void RunMod(void) {
     //initializing
     StandAloneMode();
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
-    rdv40_spiffs_lazy_mount();
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_HF)) return;
+    int mounted = rdv40_spiffs_lazy_mount();
     Dbprintf(_YELLOW_("Standalone mode LEGICSIM started!"));
 
     bool flag_has_dumpfile = false;
@@ -137,7 +137,7 @@ void RunMod(void) {
         //Start to simulate
 
         Dbprintf(_YELLOW_("[Slot: %d] Simulation start, Press button to change next card."), i);
-        LegicRfSimulate(2, false);
+        if (LegicRfSimulate(2, false) == PM3_EIO) break;
         Dbprintf(_YELLOW_("[Slot: %d] Simulation end, Write Back to dump file!"), i);
 
         //Simulation end, Write Back
@@ -147,6 +147,7 @@ void RunMod(void) {
         }
         Dbprintf(_YELLOW_("[Slot: %d] Write Success! Change to next one!"), i);
     }
+    rdv40_spiffs_lazy_mount_rollback(mounted);
     if (!flag_has_dumpfile)
         Dbprintf("No dump file found!");
     Dbprintf("Breaked! Exit standalone mode!");

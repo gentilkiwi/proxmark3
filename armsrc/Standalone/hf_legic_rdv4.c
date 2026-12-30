@@ -235,7 +235,7 @@ void ModInfo(void) {
 
 void RunMod(void) {
     StandAloneMode();
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_HF)) return;
     BigBuf_Clear_ext(false);
     BigBuf_get_EM_addr();
 #ifdef WITH_FLASH
@@ -357,6 +357,7 @@ void RunMod(void) {
 
             // RF Reader poll attempt (identical to hf_legic.c)
             int read_success = LegicRfReaderEx(0, 1024, 0x55);
+            if (read_success == PM3_EIO) break;
             if (read_success != PM3_ESOFT) {
                 legic_card_select_t *p_card = getLegicCardInfo();
                 if (p_card && p_card->cardsize > 0) {
@@ -422,7 +423,7 @@ void RunMod(void) {
                      s_slots[current_slot].uid[2], s_slots[current_slot].uid[3]);
 
             // Run native simulation (blocks until button pressed or USB command received)
-            LegicRfSimulate(tagtype, false);
+            if (LegicRfSimulate(tagtype, false) == PM3_EIO) break;
 
             // Persist any reader writes back to flash
             save_slot_from_emulator(current_slot, cardsize);
@@ -453,7 +454,6 @@ void RunMod(void) {
     }
 
     BigBuf_free_keep_EM();
-    LEDsoff();
-    FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
+    switch_off();
     DbpString("[=] Standalone mode exited.");
 }

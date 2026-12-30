@@ -379,7 +379,9 @@ void SimulateTopazTag(const topaz_sim_t *params) {
     }
 
     // keep_EM: a bitstream download frees and clears BigBuf, the tag memory with it
-    FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_HF);
+    if (!iso14443a_prepare(CMD_HF_TOPAZ_SIMULATE)) {
+        return;
+    }
     BigBuf_free_keep_EM();
 
     // the answers come out of the BigBuf the trace is in: clear it first
@@ -401,7 +403,9 @@ void SimulateTopazTag(const topaz_sim_t *params) {
     // the CRC table is built now, not while a reader waits for an answer
     init_table(CRC_14443_B);
 
-    iso14443a_setup(FPGA_HF_ISO14443A_TAGSIM_LISTEN);
+    if (!iso14443a_start_tag(CMD_HF_TOPAZ_SIMULATE)) {
+        return;
+    }
 
     uint8_t rx[MAX_FRAME_SIZE] = {0};
     uint8_t rx_par[MAX_PARITY_SIZE] = {0};

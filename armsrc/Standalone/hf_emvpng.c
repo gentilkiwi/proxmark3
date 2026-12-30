@@ -164,7 +164,7 @@ static uint8_t treatPDOL(const uint8_t *apdu) {
 void RunMod(void) {
     StandAloneMode();
     DbpString(_YELLOW_(">>") "Reading Visa cards & Emulating a Visa EMV Transaction a.k.a. EmvPng Started " _YELLOW_("<<"));
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_HF)) return;
 
     //For reading process
     iso14a_card_select_t card_a_info;
@@ -304,7 +304,7 @@ void RunMod(void) {
             if (chktoken)
                 LED_C_ON();
 
-            iso14443a_setup(FPGA_HF_ISO14443A_READER_MOD);
+            if (!iso14443a_setup_loaded(FPGA_HF_ISO14443A_READER_MOD, ISO14443A_DEFAULT_SETTLE_MS)) break;
 
             if (iso14443a_select_card(NULL, &card_a_info, NULL, true, 0, false)) {
 
@@ -414,7 +414,7 @@ void RunMod(void) {
             dynamic_response_info.modulation = dynamic_modulation_buffer;
 
             // We need to listen to the high-frequency, peak-detected path.
-            iso14443a_setup(FPGA_HF_ISO14443A_TAGSIM_LISTEN);
+            if (!iso14443a_setup_loaded(FPGA_HF_ISO14443A_TAGSIM_LISTEN, ISO14443A_DEFAULT_SETTLE_MS)) break;
 
             // command length
             int len = 0;
@@ -623,6 +623,8 @@ void RunMod(void) {
             reply_ng(CMD_HF_MIFARE_SIMULATE, retval, NULL, 0);
         }
     }
+    set_tracing(false);
+    BigBuf_free_keep_EM();
     DbpString(_YELLOW_("[=]") "exiting");
     LEDsoff();
 }

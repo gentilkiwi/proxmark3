@@ -388,6 +388,14 @@ void loadT55xxConfig(void) {
 #endif
 }
 
+static bool lf_load_for_command(uint16_t cmd) {
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_LF)) {
+        reply_ng(cmd, PM3_EIO, NULL, 0);
+        return false;
+    }
+    return true;
+}
+
 static bool prev_keep = false;
 
 /**
@@ -401,12 +409,13 @@ void ModThenAcquireRawAdcSamples125k(uint32_t delay_off, uint16_t period_0, uint
                                      const uint8_t *symbol_extra, uint16_t *period_extra, uint8_t *command,
                                      bool verbose, bool keep_field_on, uint32_t samples, bool ledcontrol) {
 
-    if (!prev_keep) {
-        FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
-    }
     // use lf config settings
     sample_config *sc = getSamplingConfig();
-    LFSetupFPGAForADC(sc->divisor, true);
+    if (!LFSetupFPGAForADC(sc->divisor, true)) {
+        prev_keep = false;
+        reply_ng(CMD_LF_MOD_THEN_ACQ_RAW_ADC, PM3_EIO, NULL, 0);
+        return;
+    }
     // this causes the field to turn on for uncontrolled amount of time, so we'll turn it off
 
     if (!prev_keep) {
@@ -532,6 +541,9 @@ https://e2e.ti.com/support/wireless-connectivity/other-wireless-group/other-wire
 
 */
 int ReadTItag(bool ledcontrol) {
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_LF)) {
+        return PM3_EIO;
+    }
     StartTicks();
     // some hardcoded initial params
     // when we read a TI tag we sample the zerocross line at 2MHz
@@ -552,7 +564,6 @@ int ReadTItag(bool ledcontrol) {
     uint32_t threshold = (sampleslo - sampleshi + 1) >> 1;
 
     // TI tags charge at 134.2kHz
-    FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
     FpgaSendCommand(FPGA_CMD_SET_DIVISOR, LF_DIVISOR_134); //~134kHz
 
     // Place FPGA in passthrough mode, in this mode the CROSS_LO line
@@ -792,7 +803,7 @@ uint32_t AcquireTiType(bool ledcontrol) {
 // if crc provided, it will be written with the data verbatim (even if bogus)
 // if not provided a valid crc will be computed from the data and written.
 void WriteTItag(uint32_t idhi, uint32_t idlo, uint16_t crc, bool ledcontrol) {
-    FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
+    if (!lf_load_for_command(CMD_LF_TI_WRITE)) return;
     if (crc == 0) {
         crc = update_crc16(crc, (idlo) & 0xff);
         crc = update_crc16(crc, (idlo >> 8) & 0xff);
@@ -1062,7 +1073,7 @@ bool add_HID_preamble(uint32_t *hi2, uint32_t *hi, uint32_t *lo, uint8_t length)
 
 // prepare a waveform pattern in the buffer based on the ID given then
 // simulate a HID tag until the button is pressed
-void CmdHIDsimTAGEx(uint32_t hi2, uint32_t hi, uint32_t lo, uint8_t longFMT, bool ledcontrol, int numcycles) {
+int CmdHIDsimTAGEx(uint32_t hi2, uint32_t hi, uint32_t lo, uint8_t longFMT, bool ledcontrol, int numcycles) {
 
     /*
      HID tag bitstream format
@@ -1092,18 +1103,17 @@ void CmdHIDsimTAGEx(uint32_t hi2, uint32_t hi, uint32_t lo, uint8_t longFMT, boo
 
         if (hi > 0xFFF) {
             DbpString("[!] tags can only have 44 bits. - USE lf simfsk for larger tags");
-            return;
+            return PM3_EINVARG;
         }
         bitlen = 8 + 44 * 2;
         manchesterEncodeUint32(hi, 12, bits, &n);
         manchesterEncodeUint32(lo, 32, bits, &n);
     }
-    CmdFSKsimTAGEx(10, 8, 0, 50, bitlen, bits, ledcontrol, numcycles);
+    return CmdFSKsimTAGEx(10, 8, 0, 50, bitlen, bits, ledcontrol, numcycles);
 }
 
-void CmdHIDsimTAG(uint32_t hi2, uint32_t hi, uint32_t lo, uint8_t longFMT, bool ledcontrol) {
-    CmdHIDsimTAGEx(hi2, hi, lo, longFMT, ledcontrol, -1);
-    reply_ng(CMD_LF_HID_SIMULATE, PM3_EOPABORTED, NULL, 0);
+int CmdHIDsimTAG(uint32_t hi2, uint32_t hi, uint32_t lo, uint8_t longFMT, bool ledcontrol) {
+    return CmdHIDsimTAGEx(hi2, hi, lo, longFMT, ledcontrol, -1);
 }
 
 // upper bound of BigBuf samples fcAll() writes. A clock shorter than a wave
@@ -1121,7 +1131,9 @@ static bool fsksim_fits(uint8_t fchigh, uint8_t fclow, uint8_t clk, uint16_t bit
 // arg1 contains fcHigh and fcLow, arg2 contains STT marker and clock
 int CmdFSKsimTAGEx(uint8_t fchigh, uint8_t fclow, uint8_t separator, uint8_t clk, uint16_t bitslen, const uint8_t *bits, bool ledcontrol, int numcycles) {
 
-    FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_LF)) {
+        return PM3_EIO;
+    }
 
     // free eventually allocated BigBuf memory
     BigBuf_free();
@@ -1232,7 +1244,7 @@ void CmdASKsimTAG(uint8_t encoding, uint8_t invert, uint8_t separator, uint8_t c
         return;
     }
 
-    FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
+    if (!lf_load_for_command(CMD_LF_ASK_SIMULATE)) return;
     set_tracing(false);
 
     int n = 0, i = 0;
@@ -1324,7 +1336,7 @@ void CmdPSKsimTAG(uint8_t carrier, uint8_t invert, uint8_t clk, uint16_t size,
         return;
     }
 
-    FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
+    if (!lf_load_for_command(CMD_LF_PSK_SIMULATE)) return;
     set_tracing(false);
 
     int n = 0, i = 0;
@@ -1370,7 +1382,7 @@ void CmdNRZsimTAG(uint8_t invert, uint8_t separator, uint8_t clk, uint16_t size,
         return;
     }
 
-    FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
+    if (!lf_load_for_command(CMD_LF_NRZ_SIMULATE)) return;
     set_tracing(false);
 
     int n = 0, i = 0;
@@ -1414,7 +1426,9 @@ int lf_hid_watch(int findone, uint32_t *high, uint32_t *low, bool ledcontrol) {
     uint32_t hi2 = 0, hi = 0, lo = 0;
     int dummyIdx = 0;
     // Configure to go in 125kHz listen mode
-    LFSetupFPGAForADC(LF_DIVISOR_125, true);
+    if (!LFSetupFPGAForADC(LF_DIVISOR_125, true)) {
+        return PM3_EIO;
+    }
 
     BigBuf_Clear_keep_EM();
     clear_trace();
@@ -1523,7 +1537,9 @@ int lf_awid_watch(int findone, uint32_t *high, uint32_t *low, bool ledcontrol) {
     clear_trace();
     set_tracing(false);
 
-    LFSetupFPGAForADC(LF_DIVISOR_125, true);
+    if (!LFSetupFPGAForADC(LF_DIVISOR_125, true)) {
+        return PM3_EIO;
+    }
 
     int res = PM3_SUCCESS;
     for (;;) {
@@ -1621,7 +1637,9 @@ int lf_em410x_watch(int findone, uint32_t *high, uint64_t *low, bool ledcontrol)
     set_tracing(false);
     BigBuf_Clear_keep_EM();
 
-    LFSetupFPGAForADC(LF_DIVISOR_125, true);
+    if (!LFSetupFPGAForADC(LF_DIVISOR_125, true)) {
+        return PM3_EIO;
+    }
 
     int res = PM3_SUCCESS;
     for (;;) {
@@ -1713,7 +1731,9 @@ int lf_io_watch(int findone, uint32_t *high, uint32_t *low, bool ledcontrol) {
     set_tracing(false);
 
     // Configure to go in 125kHz listen mode
-    LFSetupFPGAForADC(LF_DIVISOR_125, true);
+    if (!LFSetupFPGAForADC(LF_DIVISOR_125, true)) {
+        return PM3_EIO;
+    }
 
     int res = PM3_SUCCESS;
     for (;;) {
@@ -1959,7 +1979,7 @@ static void T55xx_SendCMD(uint32_t data, uint32_t pwd, uint16_t arg) {
 
     // Send Bits to T55xx
     // Set up FPGA, 125kHz
-    LFSetupFPGAForADC(LF_DIVISOR_125, true);
+    LFConfigureADC(LF_DIVISOR_125, true);
 
     // make sure tag is fully powered up...
     WaitMS(start_wait);
@@ -1989,6 +2009,7 @@ static void T55xx_SendCMD(uint32_t data, uint32_t pwd, uint16_t arg) {
 
 // Send T5577 reset command then read stream (see if we can identify the start of the stream)
 void T55xxResetRead(uint8_t flags, bool ledcontrol) {
+    if (!lf_load_for_command(CMD_LF_T55XX_RESET_READ)) return;
 
     uint8_t downlink_mode = ((flags >> T55XX_FLAG_DLMODE_SHIFT) & 3);
     uint8_t arg           = T55XX_FLAG_RESET | (downlink_mode << T55XX_FLAG_DLMODE_SHIFT);
@@ -2019,8 +2040,11 @@ void T55xxDangerousRawTest(const uint8_t *data, bool ledcontrol) {
     uint8_t bs[128 / 8];
     memset(bs, 0x00, sizeof(bs));
     uint8_t len = 0;
-    if (c->bitlen == 0 || c->bitlen > 128 || c->time == 0)
+    if (c->bitlen == 0 || c->bitlen > 128 || c->time == 0) {
         reply_ng(CMD_LF_T55XX_DANGERRAW, PM3_EINVARG, NULL, 0);
+        return;
+    }
+    if (!lf_load_for_command(CMD_LF_T55XX_DANGERRAW)) return;
     for (uint8_t i = 0; i < c->bitlen; i++)
         len = T55xx_SetBits(bs, len, c->data[i], 1, sizeof(bs));
 
@@ -2033,7 +2057,7 @@ void T55xxDangerousRawTest(const uint8_t *data, bool ledcontrol) {
     }
 
     if (ledcontrol) LED_A_ON();
-    LFSetupFPGAForADC(LF_DIVISOR_125, true);
+    LFConfigureADC(LF_DIVISOR_125, true);
     // make sure tag is fully powered up...
     WaitMS(start_wait);
     // Trigger T55x7 in mode.
@@ -2051,7 +2075,10 @@ void T55xxDangerousRawTest(const uint8_t *data, bool ledcontrol) {
 
 // Write one card block in page 0, no lock
 //void T55xxWriteBlockExt(uint32_t data, uint8_t blockno, uint32_t pwd, uint8_t flags) {
-void T55xxWriteBlock(uint8_t *data, bool ledcontrol) {
+int T55xxWriteBlock(uint8_t *data, bool ledcontrol) {
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_LF)) {
+        return PM3_EIO;
+    }
 
     /*
     flag bits
@@ -2104,8 +2131,8 @@ void T55xxWriteBlock(uint8_t *data, bool ledcontrol) {
     // turn field off
     FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
 
-    reply_ng(CMD_LF_T55XX_WRITEBL, PM3_SUCCESS, NULL, 0);
     if (ledcontrol) LED_A_OFF();
+    return PM3_SUCCESS;
 }
 
 /*
@@ -2171,7 +2198,7 @@ bool brute_mem = (flags & 0x0100) >> 8;
 }
 */
 // Read one card block in page [page]
-void T55xxReadBlock(uint8_t page, bool pwd_mode, bool brute_mem, uint8_t block, uint32_t pwd, uint8_t downlink_mode, bool ledcontrol) {
+static void t55xx_read_block(uint8_t page, bool pwd_mode, bool brute_mem, uint8_t block, uint32_t pwd, uint8_t downlink_mode, bool ledcontrol) {
     /*
     flag bits
     xxxx xxxxxxx1 0x0001 PwdMode
@@ -2238,8 +2265,13 @@ void T55xxReadBlock(uint8_t page, bool pwd_mode, bool brute_mem, uint8_t block, 
     setSamplingConfig(&old_config);
 }
 
+void T55xxReadBlock(uint8_t page, bool pwd_mode, bool brute_mem, uint8_t block, uint32_t pwd, uint8_t downlink_mode, bool ledcontrol) {
+    if (!lf_load_for_command(CMD_LF_T55XX_READBL)) return;
+    t55xx_read_block(page, pwd_mode, brute_mem, block, pwd, downlink_mode, ledcontrol);
+}
 
 void T55xx_ChkPwds(uint8_t flags, bool ledcontrol) {
+    if (!lf_load_for_command(CMD_LF_T55XX_CHK_PWDS)) return;
 
 #define CHK_SAMPLES_SIGNAL 2048
 
@@ -2259,7 +2291,7 @@ void T55xx_ChkPwds(uint8_t flags, bool ledcontrol) {
     uint8_t x = 32;
     while (x--) {
         b1 = 0;
-        T55xxReadBlock(0, 0, true, 0, 0, downlink_mode, ledcontrol);
+        t55xx_read_block(0, 0, true, 0, 0, downlink_mode, ledcontrol);
         const uint8_t *buf = getSampleBuffer();
         for (uint16_t j = 0; j < CHK_SAMPLES_SIGNAL; ++j) {
             b1 += (buf[j] * buf[j]);
@@ -2325,7 +2357,7 @@ void T55xx_ChkPwds(uint8_t flags, bool ledcontrol) {
 
         uint32_t pwd = bytes_to_num(pwds + (i * 4), 4);
 
-        T55xxReadBlock(0, true, true, 0, pwd, downlink_mode, ledcontrol);
+        t55xx_read_block(0, true, true, 0, pwd, downlink_mode, ledcontrol);
         const uint8_t *buf = getSampleBuffer();
 
         uint64_t sum = 0;
@@ -2363,6 +2395,7 @@ OUT:
 }
 
 void T55xxWakeUp(uint32_t pwd, uint8_t flags, bool ledcontrol) {
+    if (!lf_load_for_command(CMD_LF_T55XX_WAKEUP)) return;
 
     flags |= T55XX_FLAG_PWD | T55XX_FLAG_READ | T55XX_FLAG_REGREAD; //Password | Read Call (no data) | reg_read no block
     if (ledcontrol) LED_B_ON();
@@ -2375,12 +2408,11 @@ void T55xxWakeUp(uint32_t pwd, uint8_t flags, bool ledcontrol) {
 }
 
 /*-------------- Cloning routines -----------*/
-static void WriteT55xx(const uint32_t *blockdata, uint8_t startblock, uint8_t numblocks, bool ledcontrol) {
+static int WriteT55xx(const uint32_t *blockdata, uint8_t startblock, uint8_t numblocks, bool ledcontrol) {
 
     // Sanity checks
     if (blockdata == NULL || numblocks == 0) {
-        reply_ng(CMD_LF_T55XX_WRITEBL, PM3_EINVARG, NULL, 0);
-        return;
+        return PM3_EINVARG;
     }
 
     t55xx_write_block_t cmd = {
@@ -2396,12 +2428,13 @@ static void WriteT55xx(const uint32_t *blockdata, uint8_t startblock, uint8_t nu
         cmd.data = blockdata[numblocks];
         cmd.blockno = startblock + numblocks;
 
-        // since this fct sends a NG packet every time,  this loop will send I number of NG
-        T55xxWriteBlock((uint8_t *)&cmd, ledcontrol);
+        int res = T55xxWriteBlock((uint8_t *)&cmd, ledcontrol);
+        if (res != PM3_SUCCESS) return res;
     }
+    return PM3_SUCCESS;
 }
 
-static void WriteEM4x05(uint32_t *blockdata, uint8_t startblock, uint8_t numblocks, bool ledcontrol) {
+static int WriteEM4x05(uint32_t *blockdata, uint8_t startblock, uint8_t numblocks, bool ledcontrol) {
     if (g_dbglevel == DBG_DEBUG) {
         Dbprintf("# | data ( EM4x05 )");
         Dbprintf("--+----------------");
@@ -2421,12 +2454,18 @@ static void WriteEM4x05(uint32_t *blockdata, uint8_t startblock, uint8_t numbloc
     }
 
     for (uint8_t i = numblocks + startblock; i > startblock; i--) {
-        EM4xWriteWord(i - 1, blockdata[i - 1 - startblock], 0, 0, ledcontrol);
+        int res = EM4xWriteWord(i - 1, blockdata[i - 1 - startblock], 0, 0, ledcontrol);
+        if (res != PM3_SUCCESS) return res;
     }
+    return PM3_SUCCESS;
+}
+
+static int write_clone_blocks(uint32_t *data, uint8_t count, bool em, bool ledcontrol) {
+    return em ? WriteEM4x05(data, 4, count, ledcontrol) : WriteT55xx(data, 0, count, ledcontrol);
 }
 
 // Copy HID id to card and setup block 0 config
-void CopyHIDtoT55x7(uint32_t hi2, uint32_t hi, uint32_t lo, uint8_t longFMT, bool q5, bool em, bool ledcontrol) {
+int CopyHIDtoT55x7(uint32_t hi2, uint32_t hi, uint32_t lo, uint8_t longFMT, bool q5, bool em, bool ledcontrol) {
     uint32_t data[] = {0, 0, 0, 0, 0, 0, 0};
     uint8_t last_block = 0;
 
@@ -2445,7 +2484,7 @@ void CopyHIDtoT55x7(uint32_t hi2, uint32_t hi, uint32_t lo, uint8_t longFMT, boo
         // Ensure no more than 44 bits supplied
         if (hi > 0xFFF) {
             DbpString("Tags can only have 44 bits, if you want more use long format");
-            return;
+            return PM3_EINVARG;
         }
         // Build the 3 data blocks for supplied 44bit
         last_block = 3;
@@ -2470,13 +2509,9 @@ void CopyHIDtoT55x7(uint32_t hi2, uint32_t hi, uint32_t lo, uint8_t longFMT, boo
     }
 
     if (ledcontrol) LED_D_ON();
-    if (em) {
-        WriteEM4x05(data, 4, last_block + 1, ledcontrol);
-    } else {
-        WriteT55xx(data, 0, last_block + 1, ledcontrol);
-    }
+    int res = write_clone_blocks(data, last_block + 1, em, ledcontrol);
     if (ledcontrol) LED_D_OFF();
-    reply_ng(CMD_LF_HID_CLONE, PM3_SUCCESS, NULL, 0);
+    return res;
 }
 
 // clone viking tag to T55xx
@@ -2493,13 +2528,9 @@ void CopyVikingtoT55xx(const uint8_t *blocks, bool q5, bool em, bool ledcontrol)
     data[2] = bytes_to_num(blocks + 4, 4);
 
     // Program the data blocks for supplied ID and the block 0 config
-    if (em) {
-        WriteEM4x05(data, 4, 3, ledcontrol);
-    } else {
-        WriteT55xx(data, 0, 3, ledcontrol);
-    }
+    int res = write_clone_blocks(data, 3, em, ledcontrol);
     if (ledcontrol) LED_D_OFF();
-    reply_ng(CMD_LF_VIKING_CLONE, PM3_SUCCESS, NULL, 0);
+    reply_ng(CMD_LF_VIKING_CLONE, res, NULL, 0);
 }
 
 int copy_em410x_to_t55xx(uint8_t card, uint8_t clock, uint32_t id_hi, uint32_t id_lo, bool ledcontrol) {
@@ -2590,14 +2621,11 @@ int copy_em410x_to_t55xx(uint8_t card, uint8_t clock, uint32_t id_hi, uint32_t i
         data[0] = T5555_FIXED | T5555_SET_BITRATE(clock) | T5555_MODULATION_MANCHESTER | (blocks << T5555_MAXBLOCK_SHIFT);
     }
 
-    if (card == 2) {
-        WriteEM4x05(data, 4, 3, ledcontrol);
-    } else {
-        WriteT55xx(data, 0, 3, ledcontrol);
-    }
+    int res = write_clone_blocks(data, 3, card == 2, ledcontrol);
 
     if (ledcontrol) LEDsoff();
 
+    if (res != PM3_SUCCESS) return res;
     Dbprintf("Tag %s written with 0x%08x%08x",
              card == 0 ? "T5555" : (card == 1 ? "T55x7" : "EM4x05"),
              (uint32_t)(id >> 32),
@@ -2728,7 +2756,7 @@ static void SendForward(uint8_t fwd_bit_count, bool fast) {
 
     if (fast == false) {
         // Set up FPGA, 125kHz or 95 divisor
-        LFSetupFPGAForADC(LF_DIVISOR_125, true);
+        LFConfigureADC(LF_DIVISOR_125, true);
     }
     // force 1st mod pulse (start gap must be longer for 4305)
     fwd_bit_sz--; //prepare next bit modulation
@@ -2760,6 +2788,7 @@ static void EM4xLoginEx(uint32_t pwd) {
 }
 
 void EM4xBruteforce(uint32_t start_pwd, uint32_t n, bool ledcontrol) {
+    if (!lf_load_for_command(CMD_LF_EM4X_BF)) return;
     // With current timing, 18.6 ms per test = 53.8 pwds/s
     reply_ng(CMD_LF_EM4X_BF, PM3_SUCCESS, NULL, 0);
     StartTicks();
@@ -2767,7 +2796,7 @@ void EM4xBruteforce(uint32_t start_pwd, uint32_t n, bool ledcontrol) {
     WaitMS(20);
     if (ledcontrol) LED_A_ON();
 
-    LFSetupFPGAForADC(LF_DIVISOR_125, true);
+    LFConfigureADC(LF_DIVISOR_125, true);
 
     uint32_t candidates_found = 0;
     for (uint32_t pwd = start_pwd; pwd < 0xFFFFFFFF; pwd++) {
@@ -2815,6 +2844,7 @@ void EM4xBruteforce(uint32_t start_pwd, uint32_t n, bool ledcontrol) {
 }
 
 void EM4xLogin(uint32_t pwd, bool ledcontrol) {
+    if (!lf_load_for_command(CMD_LF_EM4X_LOGIN)) return;
 
     StartTicks();
     FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
@@ -2838,6 +2868,7 @@ void EM4xLogin(uint32_t pwd, bool ledcontrol) {
 }
 
 void EM4xReadWord(uint8_t addr, uint32_t pwd, uint8_t usepwd, bool ledcontrol) {
+    if (!lf_load_for_command(CMD_LF_EM4X_READWORD)) return;
 
     StartTicks();
     FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
@@ -2874,7 +2905,10 @@ void EM4xReadWord(uint8_t addr, uint32_t pwd, uint8_t usepwd, bool ledcontrol) {
     if (ledcontrol) LEDsoff();
 }
 
-void EM4xWriteWord(uint8_t addr, uint32_t data, uint32_t pwd, uint8_t usepwd, bool ledcontrol) {
+int EM4xWriteWord(uint8_t addr, uint32_t data, uint32_t pwd, uint8_t usepwd, bool ledcontrol) {
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_LF)) {
+        return PM3_EIO;
+    }
 
     StartTicks();
     FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
@@ -2904,7 +2938,8 @@ void EM4xWriteWord(uint8_t addr, uint32_t data, uint32_t pwd, uint8_t usepwd, bo
 
     if (tearoff_hook() == PM3_ETEAROFF) { // tearoff occurred
         StopTicks();
-        reply_ng(CMD_LF_EM4X_WRITEWORD, PM3_ETEAROFF, NULL, 0);
+        if (ledcontrol) LEDsoff();
+        return PM3_ETEAROFF;
     } else {
         // Wait 20ms for write to complete?
         // No, when write is denied, err preamble comes much sooner
@@ -2914,12 +2949,13 @@ void EM4xWriteWord(uint8_t addr, uint32_t data, uint32_t pwd, uint8_t usepwd, bo
 
         StopTicks();
         FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
-        reply_ng(CMD_LF_EM4X_WRITEWORD, PM3_SUCCESS, NULL, 0);
     }
     if (ledcontrol) LEDsoff();
+    return PM3_SUCCESS;
 }
 
 void EM4xProtectWord(uint32_t data, uint32_t pwd, uint8_t usepwd, bool ledcontrol) {
+    if (!lf_load_for_command(CMD_LF_EM4X_PROTECTWORD)) return;
 
     StartTicks();
     FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
@@ -3004,7 +3040,7 @@ void cotag_start_pulse(void) {
 # define ON(x)   { FpgaWriteConfWord(FPGA_MAJOR_MODE_LF_READER | FPGA_LF_ADC_READER_FIELD); WaitUS((x)); }
 #endif
 
-    LFSetupFPGAForADC(LF_FREQ2DIV(132), true);
+    LFConfigureADC(LF_FREQ2DIV(132), true);
 
     ON(800)  OFF(2200)
     ON(3600) OFF(2200)
@@ -3024,9 +3060,10 @@ void Cotag(uint32_t arg0, bool ledcontrol) {
 #endif
     uint8_t rawsignal = arg0 & 0xF;
 
+    if (!lf_load_for_command(CMD_LF_COTAG_READ)) return;
     if (ledcontrol) LED_A_ON();
 
-    LFSetupFPGAForADC(LF_FREQ2DIV(132), true);  //132
+    LFConfigureADC(LF_FREQ2DIV(132), true);  //132
 
     //clear buffer now so it does not interfere with timing later
     BigBuf_free();
@@ -3397,9 +3434,11 @@ static void cotag_sim_report(const lf_cotagsim_t *params, uint8_t nbits, uint16_
     }
 }
 
-void SimulateCotag(const lf_cotagsim_t *params, bool ledcontrol) {
+int SimulateCotag(const lf_cotagsim_t *params, bool ledcontrol) {
 
-    LFSetupFPGAForADC(LF_COTAG_DIVISOR, false);
+    if (!LFSetupFPGAForADC(LF_COTAG_DIVISOR, false)) {
+        return PM3_EIO;
+    }
     FpgaWriteConfWord(FPGA_MAJOR_MODE_LF_ADC);
     gpio_fpga_mod_only_setup();
     Gpio_SSC_DOUT_Low();
@@ -3411,7 +3450,7 @@ void SimulateCotag(const lf_cotagsim_t *params, bool ledcontrol) {
     if (half_bits == NULL) {
         if (g_dbglevel >= DBG_ERROR) DbpString("SimulateCotag: failed to allocate buffer");
         FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
-        return;
+        return PM3_EMALLOC;
     }
 
     uint8_t nbits = MIN(params->nbits, 8 * LF_COTAG_SIM_DATA_LEN);
@@ -3487,6 +3526,7 @@ void SimulateCotag(const lf_cotagsim_t *params, bool ledcontrol) {
     FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
     if (ledcontrol) LEDsoff();
     BigBuf_free();
+    return PM3_EOPABORTED;
 }
 
 /*

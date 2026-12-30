@@ -114,7 +114,7 @@ static void blink_led_fast(uint8_t led) {
 
 static bool find_tag(tag_t *tag_type) {
     *tag_type = TAG_NONE;
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+    if (!iso14443a_setup_loaded(FPGA_HF_ISO14443A_READER_LISTEN, ISO14443A_DEFAULT_SETTLE_MS)) return false;
     LED_D_OFF();
     iso14a_card_select_t card;
     if (iso14443a_select_card(NULL, &card, NULL, true, 0, false) == false) {
@@ -153,7 +153,7 @@ static tDemod14a *demod;
 // wait for commit command
 static bool RAMFUNC sniff_wait_for_commit(tag_t type) {
 
-    iso14443a_setup(FPGA_HF_ISO14443A_SNIFFER);
+    if (!iso14443a_setup_loaded(FPGA_HF_ISO14443A_SNIFFER, ISO14443A_DEFAULT_SETTLE_MS)) return false;
 
     // Allocate memory from BigBuf for some buffers
     // free all previous allocations first
@@ -285,12 +285,12 @@ static bool RAMFUNC sniff_wait_for_commit(tag_t type) {
 out:
     if (found_commit) {
         // Bring HF on to take over reader field
-        iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+        found_commit = iso14443a_setup_loaded(FPGA_HF_ISO14443A_READER_LISTEN, ISO14443A_DEFAULT_SETTLE_MS);
         LED_D_OFF();
     } else {
         FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
     }
-    FpgaDisableTracing();
+    if (FpgaGetCurrent() == FPGA_BITSTREAM_HF) FpgaDisableTracing();
     FPGA_SSC_DMA_RX_Disable();
     return found_commit;
 }
@@ -323,7 +323,7 @@ void RunMod(void) {
 
     StandAloneMode();
     Dbprintf("Doegox DESFire suspended commit started");
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_HF)) return;
     set_tracing(false);
     LEDsoff();
     bool welcome_state_look = true;
@@ -418,10 +418,10 @@ void RunMod(void) {
                 state = ST_LOOK_FOR_CARD;
                 break;
         }
+        if (FpgaGetCurrent() != FPGA_BITSTREAM_HF) break;
         WDT_HIT();
     }
 
     DbpString("Exiting");
-    FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
-    LEDsoff();
+    switch_off();
 }

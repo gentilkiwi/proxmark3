@@ -363,6 +363,7 @@ static void htu_handle_reader_command(uint8_t *rx, const size_t rxlen, uint8_t *
  * Simulates a Hitag µ Tag with the given data
  */
 void htu_simulate(int8_t threshold, bool ledcontrol) {
+    if (!hitag_load_fpga(CMD_LF_HITAGU_SIMULATE)) return;
 
     uint8_t rx[HITAG_FRAME_LEN] = {0};
     size_t rxlen = 0;
@@ -411,7 +412,7 @@ void htu_simulate(int8_t threshold, bool ledcontrol) {
                      tag.data.pages[i][2], tag.data.pages[i][3]);
     }
 
-    hitag_setup_fpga(0, threshold, ledcontrol);
+    hitag_configure_fpga(0, threshold, ledcontrol);
 
     int overflow = 0;
 
@@ -530,7 +531,7 @@ static int htu_select_tag(const lf_hitag_data_t *payload, uint8_t *tx, size_t si
     size_t rxlen = 0;
 
     // Setup FPGA and initialize
-    hitag_setup_fpga(FPGA_LF_EDGE_DETECT_READER_FIELD, 127, ledcontrol);
+    hitag_configure_fpga(FPGA_LF_EDGE_DETECT_READER_FIELD, 127, ledcontrol);
 
     // Prepare common flags and command variables
     uint8_t flags = HITAGU_FLAG_CRCT;  // Set appropriate flags for all commands
@@ -670,6 +671,10 @@ static int htu_select_tag(const lf_hitag_data_t *payload, uint8_t *tx, size_t si
  * Reads the UID of a Hitag µ tag using the INVENTORY command
  */
 int htu_read_uid(uint64_t *uid, bool ledcontrol, bool send_answer) {
+    if (!hitag_load_fpga(send_answer ? CMD_LF_HITAGU_UID : 0)) {
+        RESET_AUTHENTICATION();
+        return PM3_EIO;
+    }
     // Initialize response
     uint8_t rx[HITAG_FRAME_LEN] = {0x00};
     uint8_t tx[HITAG_FRAME_LEN] = {0x00};
@@ -707,6 +712,7 @@ exit:
  * Reads a Hitag µ tag
  */
 void htu_read(const lf_hitag_data_t *payload, bool ledcontrol) {
+    if (!hitag_load_fpga(CMD_LF_HITAGU_READ)) return;
 
     size_t rxlen = 0;
     uint8_t rx[HITAG_FRAME_LEN] = {0x00};
@@ -847,6 +853,7 @@ exit:
  * Writes a page to a Hitag µ tag
  */
 void htu_write_page(const lf_hitag_data_t *payload, bool ledcontrol) {
+    if (!hitag_load_fpga(CMD_LF_HITAGU_WRITE)) return;
     size_t rxlen = 0;
     uint8_t rx[HITAG_FRAME_LEN] = {0x00};
     size_t txlen = 0;

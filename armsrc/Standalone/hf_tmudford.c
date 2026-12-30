@@ -40,7 +40,7 @@ void ModInfo(void) {
 void RunMod(void) {
     StandAloneMode();
     Dbprintf(_YELLOW_("HF TMUDFORD mode started"));
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_HF_15)) return;
 
     for (;;) {
         WDT_HIT();
@@ -61,8 +61,9 @@ void RunMod(void) {
             if (button_pressed != BUTTON_NO_CLICK || data_available())
                 break;
             else if (state == STATE_READ) {
-                Iso15693InitReader();
-                ReaderIso15693(&card);
+                if (!Iso15693InitReader()) goto out;
+                int status = ReaderIso15693(&card);
+                if (status == PM3_EIO || status == PM3_EMALLOC) goto out;
 
                 if (card.uidlen == 0) {
                     LED_D_OFF();
@@ -74,11 +75,11 @@ void RunMod(void) {
                     state = STATE_EMUL;
                 }
             } else if (state == STATE_EMUL) {
-                Iso15693InitTag();
+                if (!Iso15693InitTag()) goto out;
                 Dbprintf("Starting simulation, press " _GREEN_("pm3 button") " to stop and go back to search state.");
                 // default block size is 4..
                 // iceman:  which can be 4,8 all the way to 32
-                SimTagIso15693(card.uid, 4);
+                if (!SimTagIso15693(card.uid, 4)) goto out;
 
                 state = STATE_READ;
             }
@@ -87,6 +88,7 @@ void RunMod(void) {
             break;
     }
 
+out:
     Dbprintf("-=[ exit ]=-");
     LEDsoff();
 }

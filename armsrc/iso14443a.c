@@ -866,7 +866,9 @@ int RAMFUNC SniffIso14443a(uint8_t param) {
     // param:
     // bit 0 - trigger from first card answer
     // bit 1 - trigger from first reader 7-bit request
-    iso14443a_setup(FPGA_HF_ISO14443A_SNIFFER);
+    if (!iso14443a_setup(FPGA_HF_ISO14443A_SNIFFER)) {
+        return PM3_EIO;
+    }
 
     // Allocate memory from BigBuf for some buffers
     // free all previous allocations first
@@ -2302,11 +2304,11 @@ static int iso14a_sim_client_answer(uint8_t *ans, uint16_t *ans_len, uint8_t *bu
 // response to send, and send it.
 // 'hf 14a sim'
 //-----------------------------------------------------------------------------
-void SimulateIso14443aTag(uint8_t tagType, uint16_t flags, uint8_t *useruid, uint8_t exitAfterNReads) {
-    SimulateIso14443aTagEx(tagType, flags, useruid, exitAfterNReads, NULL, 0, NULL, 0, NULL, 0, false);
+bool SimulateIso14443aTag(uint8_t tagType, uint16_t flags, uint8_t *useruid, uint8_t exitAfterNReads) {
+    return SimulateIso14443aTagEx(tagType, flags, useruid, exitAfterNReads, NULL, 0, NULL, 0, NULL, 0, false);
 }
 
-void SimulateIso14443aTagEx(uint8_t tagType, uint16_t flags, uint8_t *useruid, uint8_t exitAfterNReads,
+bool SimulateIso14443aTagEx(uint8_t tagType, uint16_t flags, uint8_t *useruid, uint8_t exitAfterNReads,
                             uint8_t *ats, size_t ats_len,
                             uint8_t *ulauth_1a1, uint8_t ulauth_1a1_len,
                             uint8_t *ulauth_1a2, uint8_t ulauth_1a2_len,
@@ -2343,16 +2345,13 @@ void SimulateIso14443aTagEx(uint8_t tagType, uint16_t flags, uint8_t *useruid, u
     if (apdu && (tagType == 1 || tagType == 2)) {
         if (g_dbglevel >= DBG_ERROR) Dbprintf("14a sim: type %u has no RATS, no APDU forwarding", tagType);
         reply_ng(CMD_HF_MIFARE_SIMULATE, PM3_EINVARG, NULL, 0);
-        return;
+        return false;
     }
 
-    //-----------------------------------------------------------------------------
-    // Note: we call FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_HF) here although the
-    // FPGA isn't needed yet. iso14443a_setup() below does it otherwise, and a
-    // bitstream download frees and clears BigBuf - which by then holds the
-    // Emulator Memory and the precompiled anticollision responses.
-    //-----------------------------------------------------------------------------
-    FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_HF);
+    // Load before building the anticollision responses in BigBuf.
+    if (!iso14443a_prepare(CMD_HF_MIFARE_SIMULATE)) {
+        return false;
+    }
 
     // free eventually allocated BigBuf memory but keep Emulator Memory
     BigBuf_free_keep_EM();
@@ -2391,13 +2390,13 @@ void SimulateIso14443aTagEx(uint8_t tagType, uint16_t flags, uint8_t *useruid, u
     if (dynamic_response_buffer == NULL) {
         BigBuf_free_keep_EM();
         reply_ng(CMD_HF_MIFARE_SIMULATE, PM3_EMALLOC, NULL, 0);
-        return;
+        return false;
     }
     uint8_t *dynamic_modulation_buffer = BigBuf_calloc(dynamic_modulation_buffer_size);
     if (dynamic_modulation_buffer == NULL) {
         BigBuf_free_keep_EM();
         reply_ng(CMD_HF_MIFARE_SIMULATE, PM3_EMALLOC, NULL, 0);
-        return;
+        return false;
     }
     tag_response_info_t dynamic_response_info = {
         .response = dynamic_response_buffer,
@@ -2411,7 +2410,7 @@ void SimulateIso14443aTagEx(uint8_t tagType, uint16_t flags, uint8_t *useruid, u
                               ulc_key) == false) {
         BigBuf_free_keep_EM();
         reply_ng(CMD_HF_MIFARE_SIMULATE, PM3_EINIT, NULL, 0);
-        return;
+        return false;
     }
 
     uint8_t st25ta_ndef[ST25TA_EML_NDEF_MAX] = {0};
@@ -2435,13 +2434,16 @@ void SimulateIso14443aTagEx(uint8_t tagType, uint16_t flags, uint8_t *useruid, u
         mfu_em_dump = (mfu_dump_t *)BigBuf_get_EM_addr();
         if (!mfu_em_dump) {
             if (g_dbglevel >= DBG_ERROR) Dbprintf("[-] ERROR: Failed to get EM address for MFU/NTAG operations.");
+            BigBuf_free_keep_EM();
             reply_ng(CMD_HF_MIFARE_SIMULATE, PM3_EMALLOC, NULL, 0);
-            return;
+            return false;
         }
     }
 
     // We need to listen to the high-frequency, peak-detected path.
-    iso14443a_setup(FPGA_HF_ISO14443A_TAGSIM_LISTEN);
+    if (!iso14443a_start_tag(CMD_HF_MIFARE_SIMULATE)) {
+        return false;
+    }
 
     iso14a_set_timeout(201400); // 106 * 19ms default *100?
 
@@ -3315,6 +3317,7 @@ jump:
     }
 
     reply_ng(CMD_HF_MIFARE_SIMULATE, retval, NULL, 0);
+    return true;
 }
 
 // prepare a delayed transfer. This simply shifts ToSend[] by a number
@@ -4221,7 +4224,10 @@ static void antifuzz_level_uid(uint8_t *uid, uint8_t level, uint8_t announced_le
 void iso14443a_antifuzz(uint32_t flags, uint8_t mode) {
 
     // We need to listen to the high-frequency, peak-detected path.
-    iso14443a_setup(FPGA_HF_ISO14443A_TAGSIM_LISTEN);
+    if (!iso14443a_setup(FPGA_HF_ISO14443A_TAGSIM_LISTEN)) {
+        reply_ng(CMD_HF_ISO14443A_ANTIFUZZ, PM3_EIO, NULL, 0);
+        return;
+    }
 
     BigBuf_free_keep_EM();
     clear_trace();
@@ -4885,21 +4891,59 @@ int iso14443a_fast_select_card(const uint8_t *uid_ptr, uint8_t num_cascades) {
     return 1;
 }
 
-void iso14443a_setup(uint8_t fpga_minor_mode) {
-    iso14443a_setup_ex(fpga_minor_mode, 50);
+bool iso14443a_setup(uint8_t fpga_minor_mode) {
+    return iso14443a_setup_ex(fpga_minor_mode, ISO14443A_DEFAULT_SETTLE_MS);
 }
 
-// settle_ms: wait after the field comes on, ISO14443-3 guard time is >= 5 ms
-void iso14443a_setup_ex(uint8_t fpga_minor_mode, uint16_t settle_ms) {
-    set_session_channel(false);
+static void iso14443a_configure(uint8_t fpga_minor_mode, uint16_t settle_ms);
 
+// settle_ms: wait after the field comes on, ISO14443-3 guard time is >= 5 ms
+bool iso14443a_setup_ex(uint8_t fpga_minor_mode, uint16_t settle_ms) {
     // keep_EM: a bitstream download frees and clears BigBuf to get scratch space
     // for the decompressor, and the plain FpgaDownloadAndGo() takes the emulator
     // memory with it. Every 14a command comes through here, so a card image that
     // `eload` had just put in place was destroyed by the next `hf 14a` command
     // whenever the HF bitstream was not already resident. The decompressor still
     // has BigBuf below the emulator memory to work in.
-    FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_HF);
+    if (!iso14443a_prepare(0)) {
+        return false;
+    }
+    iso14443a_configure(fpga_minor_mode, settle_ms);
+    return true;
+}
+
+bool iso14443a_prepare(uint16_t cmd) {
+    set_session_channel(false);
+    if (!FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_HF)) {
+        switch_off();
+        if (cmd) reply_ng(cmd, PM3_EIO, NULL, 0);
+        return false;
+    }
+    return true;
+}
+
+// Reloading here would invalidate the caller's live BigBuf allocations.
+bool iso14443a_setup_loaded(uint8_t fpga_minor_mode, uint16_t settle_ms) {
+    set_session_channel(false);
+    if (FpgaGetCurrent() != FPGA_BITSTREAM_HF) {
+        switch_off();
+        return false;
+    }
+    FpgaEnableTracing();
+    iso14443a_configure(fpga_minor_mode, settle_ms);
+    return true;
+}
+
+bool iso14443a_start_tag(uint16_t cmd) {
+    if (!iso14443a_setup_loaded(FPGA_HF_ISO14443A_TAGSIM_LISTEN, ISO14443A_DEFAULT_SETTLE_MS)) {
+        BigBuf_free_keep_EM();
+        if (cmd) reply_ng(cmd, PM3_EIO, NULL, 0);
+        return false;
+    }
+    return true;
+}
+
+static void iso14443a_configure(uint8_t fpga_minor_mode, uint16_t settle_ms) {
     hf_field_claim(FPGA_MAJOR_MODE_HF_ISO14443A);
     // Set up the synchronous serial port
     FpgaSetupSsc(FPGA_MAJOR_MODE_HF_ISO14443A);
@@ -5384,12 +5428,14 @@ static void enum_find_hidden(iso14a_enum_t *out) {
 }
 
 // Halt all other tags, then only this one answers a REQA.
-static void enum_read_atqa(iso14a_enum_t *out, uint8_t idx) {
+static int enum_read_atqa(iso14a_enum_t *out, uint8_t idx) {
     uint8_t resp[16] = {0};
 
     hf_field_off();
     SpinDelay(10);
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+    if (!iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN)) {
+        return PM3_EIO;
+    }
 
     for (uint8_t i = 0; i < out->count; i++) {
         if (i == idx) {
@@ -5397,7 +5443,7 @@ static void enum_read_atqa(iso14a_enum_t *out, uint8_t idx) {
         }
 
         if (iso14443a_fast_select_card(out->cards[i].uid, out->cards[i].uidlen / 3) == 0) {
-            return;
+            return PM3_SUCCESS;
         }
         iso14a_send_halt();
     }
@@ -5405,6 +5451,7 @@ static void enum_read_atqa(iso14a_enum_t *out, uint8_t idx) {
     if (GetATQA(resp, sizeof(resp), parity_array, &REQA_POLLING_PARAMETERS) == 2 && Demod.collisionPos == 0) {
         memcpy(out->cards[idx].atqa, resp, sizeof(out->cards[idx].atqa));
     }
+    return PM3_SUCCESS;
 }
 
 // Annex C timeslot frames: CRC-B, no parity. Returns length without CRC, 0 on error.
@@ -5420,19 +5467,21 @@ static uint16_t enum_timeslot_exchange(uint8_t *cmd, uint16_t len, uint8_t *resp
 }
 
 // Timeslot tags ignore REQA / WUPA and only answer REQA_t. Finds one tag.
-static void enum_find_timeslot(iso14a_enum_t *out) {
+static int enum_find_timeslot(iso14a_enum_t *out) {
     uint8_t resp[40] = {0};
 
     for (uint8_t i = 0; i < 3 && out->count < ISO14A_ENUM_MAXTAGS; i++) {
         hf_field_off();
         SpinDelay(10);
-        iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+        if (!iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN)) {
+            return PM3_EIO;
+        }
 
         uint8_t reqa_t[1] = { 0x35 };
         iso14a_set_timeout(79);
         ReaderTransmitBitsPar(reqa_t, 7, NULL, NULL);
         if (ReaderReceiveEx(resp, sizeof(resp), parity_array, true) == 0) {
-            return;
+            return PM3_SUCCESS;
         }
         uint8_t atqa_t = resp[0];
 
@@ -5464,8 +5513,9 @@ static void enum_find_timeslot(iso14a_enum_t *out) {
         if (enum_verbose || g_dbglevel >= DBG_INFO) {
             Dbprintf("enum: tag %u timeslot SAK_T %02x", out->count, slot->sak);
         }
-        return;
+        break;
     }
+    return PM3_SUCCESS;
 }
 
 void EnumerateIso14443a(bool verbose) {
@@ -5478,7 +5528,9 @@ void EnumerateIso14443a(bool verbose) {
     iso14a_enum_t result;
     memset(&result, 0, sizeof(result));
 
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+    if (!iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN)) {
+        goto fpga_error;
+    }
     set_tracing(true);
     iso14_pcb_blocknum = 0;
 
@@ -5516,12 +5568,12 @@ void EnumerateIso14443a(bool verbose) {
 
     if (result.count > 1 && enum_abort == false && (result.flags & ISO14A_ENUM_UNSTABLE) == 0) {
         for (uint8_t i = 0; i < result.count; i++) {
-            enum_read_atqa(&result, i);
+            if (enum_read_atqa(&result, i) != PM3_SUCCESS) goto fpga_error;
         }
     }
 
-    if (enum_abort == false) {
-        enum_find_timeslot(&result);
+    if (!enum_abort && enum_find_timeslot(&result) != PM3_SUCCESS) {
+        goto fpga_error;
     }
 
     FpgaDisableTracing();
@@ -5530,6 +5582,11 @@ void EnumerateIso14443a(bool verbose) {
     int status = (enum_abort && (result.flags & ISO14A_ENUM_TRUNCATED) == 0) ? PM3_EOPABORTED : PM3_SUCCESS;
     reply_ng(CMD_HF_ISO14443A_ENUM, status, (uint8_t *)&result,
              2 + (result.count * sizeof(iso14a_enum_card_t)));
+    return;
+
+fpga_error:
+    set_tracing(false);
+    reply_ng(CMD_HF_ISO14443A_ENUM, PM3_EIO, NULL, 0);
 }
 
 //-----------------------------------------------------------------------------
@@ -5592,7 +5649,12 @@ void ReaderIso14443a(PacketCommandNG *c) {
     }
 
     if ((param & ISO14A_CONNECT) == ISO14A_CONNECT) {
-        iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+        if (!iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN)) {
+            iso14a_set_trigger(false);
+            set_tracing(false);
+            reply_ng(CMD_HF_ISO14443A_READER, PM3_EIO, NULL, 0);
+            return;
+        }
 
         // notify client selecting status.
         // if failed selecting, turn off antenna and quit.
@@ -5882,7 +5944,10 @@ static int32_t dist_nt(uint32_t nt1, uint32_t nt2) {
 //-----------------------------------------------------------------------------
 void ReaderMifare(bool first_try, uint8_t block, uint8_t keytype) {
 
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_MOD);
+    if (!iso14443a_setup(FPGA_HF_ISO14443A_READER_MOD)) {
+        reply_ng(CMD_HF_MIFARE_READER, PM3_EIO, NULL, 0);
+        return;
+    }
 
     BigBuf_free_keep_EM();
     BigBuf_Clear_keep_EM();
@@ -6213,8 +6278,11 @@ void DetectNACKbug(void) {
 
     BigBuf_free_keep_EM();
     BigBuf_Clear_keep_EM();
+    if (!iso14443a_setup(FPGA_HF_ISO14443A_READER_MOD)) {
+        reply_ng(CMD_HF_MIFARE_NACK_DETECT, PM3_EIO, NULL, 0);
+        return;
+    }
     set_tracing(true);
-    iso14443a_setup(FPGA_HF_ISO14443A_READER_MOD);
 
     sync_time = GetCountSspClk() & 0xfffffff8;
 
@@ -6470,13 +6538,10 @@ void SimulateIso14443aTagAID(uint8_t tagType, uint16_t flags, uint8_t *uid,
         return;
     }
 
-    //-----------------------------------------------------------------------------
-    // Note: we call FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_HF) here although the
-    // FPGA isn't needed yet. iso14443a_setup() below does it otherwise, and a
-    // bitstream download frees and clears BigBuf - which by then holds the
-    // Emulator Memory and the precompiled anticollision responses.
-    //-----------------------------------------------------------------------------
-    FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_HF);
+    // Load before building the anticollision responses in BigBuf.
+    if (!iso14443a_prepare(CMD_HF_MIFARE_SIMULATE)) {
+        return;
+    }
 
     // free eventually allocated BigBuf memory but keep Emulator Memory
     BigBuf_free_keep_EM();
@@ -6521,7 +6586,9 @@ void SimulateIso14443aTagAID(uint8_t tagType, uint16_t flags, uint8_t *uid,
     }
 
     // We need to listen to the high-frequency, peak-detected path.
-    iso14443a_setup(FPGA_HF_ISO14443A_TAGSIM_LISTEN);
+    if (!iso14443a_start_tag(CMD_HF_MIFARE_SIMULATE)) {
+        return;
+    }
 
     iso14a_set_timeout(201400); // 106 * 19ms default *100?
 

@@ -381,6 +381,7 @@ static void hts_handle_reader_command(uint8_t *rx, const size_t rxlen,
  * Emulates a Hitag S Tag with the given data from the .hts file
  */
 void hts_simulate(int8_t threshold, bool ledcontrol) {
+    if (!hitag_load_fpga(CMD_LF_HITAGS_SIMULATE)) return;
     int overflow = 0;
     uint8_t rx[HITAG_FRAME_LEN] = {0};
     size_t rxlen = 0;
@@ -428,7 +429,7 @@ void hts_simulate(int8_t threshold, bool ledcontrol) {
                     );
     }
 
-    hitag_setup_fpga(0, threshold, ledcontrol);
+    hitag_configure_fpga(0, threshold, ledcontrol);
     FpgaWriteConfWord(FPGA_MAJOR_MODE_LF_EDGE_DETECT);
 
     while ((BUTTON_PRESS() == false) && (data_available() == false)) {
@@ -553,7 +554,7 @@ static int hts_select_tag(const lf_hitag_data_t *packet, uint8_t *tx, size_t siz
     size_t rxlen = 0;
 
     // Setup FPGA and initialize
-    hitag_setup_fpga(FPGA_LF_EDGE_DETECT_READER_FIELD, 127, ledcontrol);
+    hitag_configure_fpga(FPGA_LF_EDGE_DETECT_READER_FIELD, 127, ledcontrol);
 
     // UID request standard   00110
     // UID request Advanced   1100x
@@ -720,6 +721,7 @@ static int hts_select_tag(const lf_hitag_data_t *packet, uint8_t *tx, size_t siz
  * Reads every page of a hitag S transpoder.
  */
 void hts_read(const lf_hitag_data_t *payload, bool ledcontrol) {
+    if (!hitag_load_fpga(CMD_LF_HITAGS_READ)) return;
 
     uint8_t rx[HITAG_FRAME_LEN] = { 0x00 };
     uint8_t tx[HITAG_FRAME_LEN] = { 0x00 };
@@ -834,6 +836,7 @@ read_end:
  * Writes the given 32Bit data into page_
  */
 void hts_write_page(const lf_hitag_data_t *payload, bool ledcontrol) {
+    if (!hitag_load_fpga(CMD_LF_HITAGS_WRITE)) return;
 
     // check for valid input
     if (payload->page == 0) {
@@ -921,8 +924,11 @@ write_end:
 }
 
 int hts_read_uid(uint32_t *uid, bool ledcontrol, bool send_answer) {
+    if (!hitag_load_fpga(send_answer ? CMD_LF_HITAGS_UID : 0)) {
+        return PM3_EIO;
+    }
     // Setup FPGA and initialize
-    hitag_setup_fpga(FPGA_LF_EDGE_DETECT_READER_FIELD, 127, ledcontrol);
+    hitag_configure_fpga(FPGA_LF_EDGE_DETECT_READER_FIELD, 127, ledcontrol);
 
     protocol_mode = HITAGS_UID_REQ_ADV1;
     uint8_t cmd = protocol_mode;
@@ -973,6 +979,7 @@ void hts_check_challenges(const uint8_t *data, uint32_t datalen, bool ledcontrol
         reply_ng(CMD_LF_HITAGS_TEST_TRACES, PM3_EINVARG, NULL, 0);
         return;
     }
+    if (!hitag_load_fpga(CMD_LF_HITAGS_TEST_TRACES)) return;
     uint32_t dataoffset = 0;
 
     uint8_t rx[HITAG_FRAME_LEN];

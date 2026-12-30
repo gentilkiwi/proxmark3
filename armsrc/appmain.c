@@ -464,7 +464,9 @@ static void MeasureAntennaTuning(void) {
      * ( hopefully around 95 if it is tuned to 125kHz!)
      */
 
-    FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_LF)) {
+        goto fpga_error;
+    }
     FpgaWriteConfWord(FPGA_MAJOR_MODE_LF_READER | FPGA_LF_ADC_READER_FIELD);
     SpinDelay(50);
 
@@ -514,7 +516,9 @@ static void MeasureAntennaTuning(void) {
 
     LED_A_ON();
     // Let the FPGA drive the high-frequency antenna around 13.56 MHz.
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_HF)) {
+        goto fpga_error;
+    }
     FpgaWriteConfWord(FPGA_MAJOR_MODE_HF_READER);
     SpinDelay(50);
 
@@ -523,6 +527,11 @@ static void MeasureAntennaTuning(void) {
     FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
     reply_ng(CMD_MEASURE_ANTENNA_TUNING, PM3_SUCCESS, (uint8_t *)&payload, sizeof(payload));
     LEDsoff();
+    return;
+
+fpga_error:
+    switch_off();
+    reply_ng(CMD_MEASURE_ANTENNA_TUNING, PM3_EIO, NULL, 0);
 }
 #endif
 
@@ -546,7 +555,11 @@ static void MeasureAntennaTuningHfDecay(const hf_decay_params_t *params) {
     LED_B_ON();
 
     // Drive HF field and wait for stabilization
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_HF)) {
+        LEDsoff();
+        reply_ng(CMD_HF_DECAY, PM3_EIO, NULL, 0);
+        return;
+    }
     FpgaWriteConfWord(FPGA_MAJOR_MODE_HF_READER);
     SpinDelay(stabilize_ms);
 
@@ -1263,8 +1276,6 @@ void ListenReaderField(uint8_t limit) {
     uint16_t mode = 1, display_val, display_max;
 
     // switch off FPGA - we don't want to measure our own signal
-    // 20180315 - iceman,  why load this before and then turn off?
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
     FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
 
     LEDsoff();
@@ -1774,7 +1785,10 @@ static void PacketReceived(PacketCommandNG *packet) {
             if (payload->realtime) {
                 ReadLF_realtime(true, payload->cotag, payload->samples);
             } else {
-                uint32_t bits = SampleLF(payload->verbose, payload->samples, true, payload->cotag);
+                int bits = SampleLF(payload->verbose, payload->samples, true, payload->cotag);
+                if (bits < 0) {
+                    goto fpga_error;
+                }
                 reply_ng(CMD_LF_ACQ_RAW_ADC, PM3_SUCCESS, (uint8_t *)&bits, sizeof(bits));
             }
             break;
@@ -1814,7 +1828,10 @@ static void PacketReceived(PacketCommandNG *packet) {
             if (payload->realtime) {
                 ReadLF_realtime(false, false, payload->samples);
             } else {
-                uint32_t bits = SniffLF(payload->verbose, payload->samples, true);
+                int bits = SniffLF(payload->verbose, payload->samples, true);
+                if (bits < 0) {
+                    goto fpga_error;
+                }
                 reply_ng(CMD_LF_SNIFF_RAW_ADC, PM3_SUCCESS, (uint8_t *)&bits, sizeof(bits));
             }
             break;
@@ -1827,7 +1844,8 @@ static void PacketReceived(PacketCommandNG *packet) {
         }
         case CMD_LF_HID_SIMULATE: {
             lf_hidsim_t *payload = (lf_hidsim_t *)packet->data.asBytes;
-            CmdHIDsimTAG(payload->hi2, payload->hi, payload->lo, payload->longFMT, 1);
+            int res = CmdHIDsimTAG(payload->hi2, payload->hi, payload->lo, payload->longFMT, 1);
+            reply_ng(packet->cmd, res == PM3_SUCCESS ? PM3_EOPABORTED : res, NULL, 0);
             break;
         }
         case CMD_LF_FSK_SIMULATE: {
@@ -1868,7 +1886,8 @@ static void PacketReceived(PacketCommandNG *packet) {
         }
         case CMD_LF_HID_CLONE: {
             lf_hidsim_t *payload = (lf_hidsim_t *)packet->data.asBytes;
-            CopyHIDtoT55x7(payload->hi2, payload->hi, payload->lo, payload->longFMT, payload->Q5, payload->EM, true);
+            int res = CopyHIDtoT55x7(payload->hi2, payload->hi, payload->lo, payload->longFMT, payload->Q5, payload->EM, true);
+            reply_ng(packet->cmd, res, NULL, 0);
             break;
         }
         case CMD_LF_IO_WATCH: {
@@ -1917,6 +1936,10 @@ static void PacketReceived(PacketCommandNG *packet) {
                 reply_ng(CMD_LF_SIMULATE, PM3_EINVARG, NULL, 0);
                 break;
             }
+            // The waveform is already in BigBuf. Never reload over it.
+            if (FpgaGetCurrent() != FPGA_BITSTREAM_LF) {
+                goto fpga_error;
+            }
             LED_A_ON();
             lf_simulate_t *payload = (lf_simulate_t *)packet->data.asBytes;
             // length, start gap, led control
@@ -1936,7 +1959,8 @@ static void PacketReceived(PacketCommandNG *packet) {
         }
         case CMD_LF_T55XX_WRITEBL: {
             // uses NG format
-            T55xxWriteBlock(packet->data.asBytes, true);
+            int res = T55xxWriteBlock(packet->data.asBytes, true);
+            reply_ng(packet->cmd, res, NULL, 0);
             break;
         }
         case CMD_LF_T55XX_DANGERRAW: {
@@ -2015,7 +2039,8 @@ static void PacketReceived(PacketCommandNG *packet) {
                 break;
             }
             em4x05_write_t *payload = (em4x05_write_t *) packet->data.asBytes;
-            EM4xWriteWord(payload->address, payload->data, payload->password, payload->usepwd, true);
+            int res = EM4xWriteWord(payload->address, payload->data, payload->password, payload->usepwd, true);
+            reply_ng(packet->cmd, res, NULL, 0);
             break;
         }
         case CMD_LF_EM4X_PROTECTWORD: {
@@ -2052,8 +2077,8 @@ static void PacketReceived(PacketCommandNG *packet) {
             break;
         }
         case CMD_LF_COTAG_SIMULATE: {
-            SimulateCotag((const lf_cotagsim_t *)packet->data.asBytes, true);
-            reply_ng(CMD_LF_COTAG_SIMULATE, PM3_EOPABORTED, NULL, 0);
+            int res = SimulateCotag((const lf_cotagsim_t *)packet->data.asBytes, true);
+            reply_ng(packet->cmd, res, NULL, 0);
             break;
         }
 #endif
@@ -2062,9 +2087,8 @@ static void PacketReceived(PacketCommandNG *packet) {
         case CMD_LF_HITAG_SNIFF: { // Eavesdrop Hitag tag, args = type
             // threshold comes from `lf hitag sniff -t`, 0 = the slope default
             uint8_t sniff_thr = (packet->length >= 1) ? packet->data.asBytes[0] : 0;
-            SniffHitag2(true, sniff_thr);
-            //hitag_sniff();
-            reply_ng(CMD_LF_HITAG_SNIFF, PM3_SUCCESS, NULL, 0);
+            int res = SniffHitag2(true, sniff_thr);
+            reply_ng(packet->cmd, res, NULL, 0);
             break;
         }
         case CMD_LF_HITAG_SIMULATE: {
@@ -2247,14 +2271,6 @@ static void PacketReceived(PacketCommandNG *packet) {
             break;
         }
         case CMD_LF_EM4X50_SIM: {
-            //-----------------------------------------------------------------------------
-            // The FPGA is not involved in dealing with emulator memory, but loading a
-            // bitstream later would wipe it, so the load is brought forward to here.
-            // It has to be the _keep_EM variant: FpgaDownloadAndGo() frees and clears
-            // the whole of BigBuf to make room to decompress, emulator memory included,
-            // which is the very thing this is here to preserve.
-            //-----------------------------------------------------------------------------
-            FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_LF);
             em4x50_sim((const uint32_t *)packet->data.asBytes, true);
             break;
         }
@@ -2271,7 +2287,9 @@ static void PacketReceived(PacketCommandNG *packet) {
             // the whole of BigBuf to make room to decompress, emulator memory included,
             // which is the very thing this is here to preserve.
             //-----------------------------------------------------------------------------
-            FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_LF);
+            if (!FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_LF)) {
+                goto fpga_error;
+            }
 
             if (packet->length < sizeof(em4x50_eset_t)) {
                 reply_ng(CMD_LF_EM4X50_ESET, PM3_EINVARG, NULL, 0);
@@ -2289,12 +2307,6 @@ static void PacketReceived(PacketCommandNG *packet) {
             break;
         }
         case CMD_LF_EM4X50_CHK: {
-            //-----------------------------------------------------------------------------
-            // Note: we call FpgaDownloadAndGo(FPGA_BITSTREAM_LF) here although FPGA is not
-            // involved in dealing with emulator memory. But if it is called later, it might
-            // destroy the Emulator Memory.
-            //-----------------------------------------------------------------------------
-            FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
             em4x50_chk((const char *)packet->data.asBytes, true);
             break;
         }
@@ -2344,8 +2356,8 @@ static void PacketReceived(PacketCommandNG *packet) {
             break;
         }
         case CMD_HF_ISO15693_SNIFF: {
-            SniffIso15693(0, NULL, false);
-            reply_ng(CMD_HF_ISO15693_SNIFF, PM3_SUCCESS, NULL, 0);
+            int res = SniffIso15693(0, NULL, false);
+            reply_ng(packet->cmd, res, NULL, 0);
             break;
         }
         case CMD_HF_ISO15693_COMMAND: {
@@ -2380,7 +2392,9 @@ static void PacketReceived(PacketCommandNG *packet) {
             //-----------------------------------------------------------------------------
             // Resetting the bitstream also frees the BigBuf memory, so we do this here to prevent
             // an inconvenient reset in the future by Iso15693InitTag
-            FpgaDownloadAndGo(FPGA_BITSTREAM_HF_15);
+            if (!FpgaDownloadAndGo(FPGA_BITSTREAM_HF_15)) {
+                goto fpga_error;
+            }
             int res = BigBuf_Clear_EM();
             reply_ng(CMD_HF_ISO15693_EML_CLEAR, res, NULL, 0);
             break;
@@ -2394,7 +2408,9 @@ static void PacketReceived(PacketCommandNG *packet) {
             // the whole of BigBuf to make room to decompress, emulator memory included,
             // which is the very thing this is here to preserve.
             //-----------------------------------------------------------------------------
-            FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_HF_15);
+            if (!FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_HF_15)) {
+                goto fpga_error;
+            }
             iso15_eml_setmem_t *payload = (iso15_eml_setmem_t *) packet->data.asBytes;
             // the data the packet holds
             if (packet->length < sizeof(iso15_eml_setmem_t) || payload->count > packet->length - sizeof(iso15_eml_setmem_t)) {
@@ -2408,7 +2424,9 @@ static void PacketReceived(PacketCommandNG *packet) {
         case CMD_HF_ISO15693_EML_GETMEM: {
             BigBuf_EM_to_top();
             // keep the Emulator Memory, we are about to read it back
-            FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_HF_15);
+            if (!FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_HF_15)) {
+                goto fpga_error;
+            }
             if (packet->length != sizeof(iso15_eml_getmem_t)) {
                 reply_ng(CMD_HF_ISO15693_EML_GETMEM, PM3_EINVARG, NULL, 0);
                 break;
@@ -2622,8 +2640,8 @@ static void PacketReceived(PacketCommandNG *packet) {
             break;
         }
         case CMD_HF_ISO14443B_SNIFF: {
-            SniffIso14443b();
-            reply_ng(CMD_HF_ISO14443B_SNIFF, PM3_SUCCESS, NULL, 0);
+            int res = SniffIso14443b();
+            reply_ng(packet->cmd, res, NULL, 0);
             break;
         }
         case CMD_HF_ISO14443B_SIMULATE: {
@@ -2769,7 +2787,9 @@ static void PacketReceived(PacketCommandNG *packet) {
                 break;
             }
             hf14a_thresholds_t *payload = (hf14a_thresholds_t *) packet->data.asBytes;
-            FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
+            if (!FpgaDownloadAndGo(FPGA_BITSTREAM_HF)) {
+                goto fpga_error;
+            }
             FpgaSendCommand(FPGA_CMD_SET_EDGE_DETECT_THRESHOLD, (payload->threshold & 0x3f) | ((payload->threshold_high & 0x3f) << 6));
 #ifdef PM5
             pm5_hf_thresholds.threshold = payload->threshold & 0x3f;
@@ -2794,8 +2814,8 @@ static void PacketReceived(PacketCommandNG *packet) {
                 reply_ng(CMD_HF_HIDCONFIG_SNIFF, PM3_EINVARG, NULL, 0);
                 break;
             }
-            SniffHIDConfigCard((const hid_sniff_payload_t *)packet->data.asBytes);
-            reply_ng(CMD_HF_HIDCONFIG_SNIFF, PM3_SUCCESS, NULL, 0);
+            int res = SniffHIDConfigCard((const hid_sniff_payload_t *)packet->data.asBytes);
+            reply_ng(packet->cmd, res, NULL, 0);
             break;
         }
         case CMD_HF_ISO14443A_READER: {
@@ -2915,7 +2935,7 @@ static void PacketReceived(PacketCommandNG *packet) {
             mf_readblock_t *payload = (mf_readblock_t *)packet->data.asBytes;
             uint8_t outbuf[16];
             int16_t retval = mifare_cmd_readblocks(MF_WAKE_WUPA, MIFARE_AUTH_KEYA + payload->keytype, payload->key, ISO14443A_CMD_READBLOCK, payload->blockno, 1, outbuf);
-            reply_ng(CMD_HF_MIFARE_READBL, retval, outbuf, sizeof(outbuf));
+            reply_ng(CMD_HF_MIFARE_READBL, retval, outbuf, retval == PM3_SUCCESS ? sizeof(outbuf) : 0);
             break;
         }
         case CMD_HF_MIFARE_READBL_EX: {
@@ -2926,7 +2946,7 @@ static void PacketReceived(PacketCommandNG *packet) {
             mf_readblock_ex_t *payload = (mf_readblock_ex_t *)packet->data.asBytes;
             uint8_t outbuf[16];
             int16_t retval = mifare_cmd_readblocks(payload->wakeup, payload->auth_cmd, payload->key, payload->read_cmd, payload->block_no, 1, outbuf);
-            reply_ng(CMD_HF_MIFARE_READBL_EX, retval, outbuf, sizeof(outbuf));
+            reply_ng(CMD_HF_MIFARE_READBL_EX, retval, outbuf, retval == PM3_SUCCESS ? sizeof(outbuf) : 0);
             break;
         }
         case CMD_HF_MIFAREU_READBL: {
@@ -3124,7 +3144,9 @@ static void PacketReceived(PacketCommandNG *packet) {
             // FpgaDownloadAndGo() frees and clears all of BigBuf to decompress into,
             // which would drop the allocation emlClearMem() is about to fill in.
             //-----------------------------------------------------------------------------
-            FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_HF);
+            if (!FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_HF)) {
+                goto fpga_error;
+            }
 
             // Not only clears the emulator memory,
             // also sets default MIFARE values for sector trailers.
@@ -3135,7 +3157,9 @@ static void PacketReceived(PacketCommandNG *packet) {
         case CMD_HF_MIFARE_EML_MEMSET: {
             BigBuf_EM_to_top();
             // keep the Emulator Memory, a partial update must not wipe the rest of it
-            FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_HF);
+            if (!FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_HF)) {
+                goto fpga_error;
+            }
             if (packet->length < sizeof(mf_eml_memset_t)) {
                 reply_ng(CMD_HF_MIFARE_EML_MEMSET, PM3_EINVARG, NULL, 0);
                 break;
@@ -3171,7 +3195,9 @@ static void PacketReceived(PacketCommandNG *packet) {
             BigBuf_EM_to_top();
 
             // keep the Emulator Memory, we are about to read it back
-            FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_HF);
+            if (!FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_HF)) {
+                goto fpga_error;
+            }
             if (packet->length != sizeof(mf_eml_memget_t)) {
                 reply_ng(CMD_HF_MIFARE_EML_MEMGET, PM3_EINVARG, NULL, 0);
                 break;
@@ -3378,8 +3404,8 @@ static void PacketReceived(PacketCommandNG *packet) {
                 reply_ng(CMD_HF_ICLASS_SNIFF, PM3_EINVARG, NULL, 0);
                 break;
             }
-            SniffIClass(payload->jam_search_len, payload->jam_search_string);
-            reply_ng(CMD_HF_ICLASS_SNIFF, PM3_SUCCESS, NULL, 0);
+            int res = SniffIClass(payload->jam_search_len, payload->jam_search_string);
+            reply_ng(packet->cmd, res, NULL, 0);
             break;
         }
         case CMD_HF_ICLASS_SIMULATE: {
@@ -3419,7 +3445,9 @@ static void PacketReceived(PacketCommandNG *packet) {
         }
         case CMD_HF_ICLASS_EML_MEMSET: {
             BigBuf_EM_to_top();
-            FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_HF_15);
+            if (!FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_HF_15)) {
+                goto fpga_error;
+            }
             iclass_eml_memset_t *payload = (iclass_eml_memset_t *) packet->data.asBytes;
             // the data the packet holds
             if (packet->length < sizeof(iclass_eml_memset_t) || payload->len > packet->length - sizeof(iclass_eml_memset_t)) {
@@ -3788,7 +3816,9 @@ static void PacketReceived(PacketCommandNG *packet) {
             switch (packet->data.asBytes[0]) {
                 case 1: // MEASURE_ANTENNA_TUNING_HF_START
                     // Let the FPGA drive the high-frequency antenna around 13.56 MHz.
-                    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
+                    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_HF)) {
+                        goto fpga_error;
+                    }
                     FpgaWriteConfWord(FPGA_MAJOR_MODE_HF_READER);
                     reply_ng(CMD_MEASURE_ANTENNA_TUNING_HF, PM3_SUCCESS, NULL, 0);
                     break;
@@ -3816,13 +3846,17 @@ static void PacketReceived(PacketCommandNG *packet) {
         }
 #endif
         case CMD_MEASURE_ANTENNA_TUNING_LF: {
-            if (packet->length != 2)
+            if (packet->length != 2) {
                 reply_ng(CMD_MEASURE_ANTENNA_TUNING_LF, PM3_EINVARG, NULL, 0);
+                break;
+            }
 
             switch (packet->data.asBytes[0]) {
                 case 1: // MEASURE_ANTENNA_TUNING_LF_START
                     // Let the FPGA drive the low-frequency antenna around 125kHz
-                    FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
+                    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_LF)) {
+                        goto fpga_error;
+                    }
                     FpgaWriteConfWord(FPGA_MAJOR_MODE_LF_READER | FPGA_LF_ADC_READER_FIELD);
                     FpgaSendCommand(FPGA_CMD_SET_DIVISOR, packet->data.asBytes[1]);
                     reply_ng(CMD_MEASURE_ANTENNA_TUNING_LF, PM3_SUCCESS, NULL, 0);
@@ -3848,6 +3882,9 @@ static void PacketReceived(PacketCommandNG *packet) {
         case CMD_LISTEN_READER_FIELD: {
             if (packet->length != sizeof(uint8_t))
                 break;
+            if (!FpgaDownloadAndGo(FPGA_BITSTREAM_HF)) {
+                goto fpga_error;
+            }
             ListenReaderField(packet->data.asBytes[0]);
             reply_ng(CMD_LISTEN_READER_FIELD, PM3_EOPABORTED, NULL, 0);
             break;
@@ -3902,11 +3939,15 @@ static void PacketReceived(PacketCommandNG *packet) {
             }
             lf_upload_sim_t *payload = (lf_upload_sim_t *) packet->data.asBytes;
 
-            FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
-
-            if ((payload->flag & LF_UPLOAD_SIM_CLEAR) == LF_UPLOAD_SIM_CLEAR) {
+            // A reload between chunks would discard the samples already uploaded.
+            if (payload->flag & LF_UPLOAD_SIM_CLEAR) {
+                if (!FpgaDownloadAndGo(FPGA_BITSTREAM_LF)) {
+                    goto fpga_error;
+                }
                 BigBuf_Clear_ext(false);
                 BigBuf_free();
+            } else if (FpgaGetCurrent() != FPGA_BITSTREAM_LF) {
+                goto fpga_error;
             }
 
             // offset should not be over buffer
@@ -4469,8 +4510,9 @@ static void PacketReceived(PacketCommandNG *packet) {
 #endif
 #ifdef WITH_LF
         case CMD_LF_SET_DIVISOR: {
-            FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
-            FpgaSendCommand(FPGA_CMD_SET_DIVISOR, packet->data.asBytes[0]);
+            if (FpgaDownloadAndGo(FPGA_BITSTREAM_LF)) {
+                FpgaSendCommand(FPGA_CMD_SET_DIVISOR, packet->data.asBytes[0]);
+            }
             break;
         }
 #endif
@@ -4803,7 +4845,9 @@ static void PacketReceived(PacketCommandNG *packet) {
                 break;
             }
             const pm5_pwr_pwm_t *payload = (const pm5_pwr_pwm_t *) packet->data.asBytes;
-            FpgaDownloadAndGo(payload->is_lf ? FPGA_BITSTREAM_LF : FPGA_BITSTREAM_HF);
+            if (!FpgaDownloadAndGo(payload->is_lf ? FPGA_BITSTREAM_LF : FPGA_BITSTREAM_HF)) {
+                goto fpga_error;
+            }
             FpgaSendCommand(FPGA_CMD_SET_PWR_PWM_LOW_COUNT, payload->count & 0xFFF);
             reply_ng(CMD_PM5_FPGA_SET_PWR_PWM_LOW_COUNT, PM3_SUCCESS, NULL, 0);
             break;
@@ -5320,6 +5364,10 @@ static void PacketReceived(PacketCommandNG *packet) {
             break;
         }
     }
+    return;
+
+fpga_error:
+    reply_ng(packet->cmd, PM3_EIO, NULL, 0);
 }
 
 void __attribute__((noreturn)) AppMain(void) {
@@ -5343,7 +5391,10 @@ void __attribute__((noreturn)) AppMain(void) {
 
     // Load the FPGA image, which we have stored in our flash.
     // (the HF version by default)
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_HF)) {
+        // Keep USB available so the next command can retry the load.
+        LED_D_ON();
+    }
 
     StartTickCount();
     uint32_t last_activity_tick = GetTickCount();

@@ -173,7 +173,9 @@ static int EPA_APDU(uint8_t *apdu, size_t length, uint8_t *response, uint16_t re
 // Closes the communication channel and turns off the field
 //-----------------------------------------------------------------------------
 static void EPA_Finish(void) {
-    FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
+    if (FpgaGetCurrent() != FPGA_BITSTREAM_UNKNOWN) {
+        FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
+    }
     LEDsoff();
     iso_type = 0;
 }
@@ -319,7 +321,8 @@ static void EPA_PACE_Collect_Nonce_Abort(uint32_t cmd, uint8_t step, int func_re
     response->step = step;
     response->len = 0;
     response->func_return = (int16_t)func_return;
-    reply_ng(cmd, PM3_ESOFT, buf, sizeof(buf));
+    int status = (step == 1 && func_return == PM3_EIO) ? PM3_EIO : PM3_ESOFT;
+    reply_ng(cmd, status, buf, sizeof(buf));
 }
 
 //-----------------------------------------------------------------------------
@@ -522,7 +525,9 @@ static void reply_epa_result(uint16_t cmd, uint8_t step, int func_return, const 
     if (timings) {
         memcpy(buf + sizeof(epa_result_t), timings, tlen);
     }
-    reply_ng(cmd, (step == 0) ? PM3_SUCCESS : PM3_ESOFT, buf, sizeof(epa_result_t) + tlen);
+    int status = (step == 0) ? PM3_SUCCESS : PM3_ESOFT;
+    if (step == 2 && func_return == PM3_EIO) status = PM3_EIO;
+    reply_ng(cmd, status, buf, sizeof(epa_result_t) + tlen);
 }
 
 void EPA_PACE_Replay(const PacketCommandNG *c) {
@@ -610,7 +615,9 @@ static int EPA_Setup(void) {
         // first, look for type A cards
         FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
         // power up the field
-        iso14443a_setup(FPGA_HF_ISO14443A_READER_MOD);
+        if (!iso14443a_setup(FPGA_HF_ISO14443A_READER_MOD)) {
+            return PM3_EIO;
+        }
         iso14a_card_select_t card_a_info;
         int return_code = iso14443a_select_card(NULL, &card_a_info, NULL, true, 0, false);
 
@@ -634,15 +641,17 @@ static int EPA_Setup(void) {
         // if we're here, there is no type A card, so we look for type B
         FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
         // power up the field
-        if (iso14443b_setup() == PM3_SUCCESS) {
-            iso14b_card_select_t card_b_info;
-            int return_code = iso14443b_select_card(&card_b_info);
+        int status = iso14443b_setup();
+        if (status != PM3_SUCCESS) {
+            return status;
+        }
+        iso14b_card_select_t card_b_info;
+        int return_code = iso14443b_select_card(&card_b_info);
 
-            if (return_code == 0) {
-                Dbprintf("ISO 14443 Type B");
-                iso_type = 'b';
-                return 0;
-            }
+        if (return_code == 0) {
+            Dbprintf("ISO 14443 Type B");
+            iso_type = 'b';
+            return 0;
         }
     }
 #endif

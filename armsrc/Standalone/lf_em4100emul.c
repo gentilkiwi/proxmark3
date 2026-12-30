@@ -97,7 +97,7 @@ static void LED_Slot(int i) {
 
 void RunMod(void) {
     StandAloneMode();
-    FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_LF)) return;
     Dbprintf("[=] >>  LF EM4100 simulator started  <<");
 
     int selected = 0; //selected slot after start

@@ -39,7 +39,10 @@ int HfReadADC(uint32_t samplesCount, bool ledcontrol) {
     // connect Demodulated Signal to ADC:
     SetAdcMuxFor(ADC_MUXSEL_HIPKD);
 
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_HF)) {
+        reply_ng(CMD_HF_ACQ_RAW_ADC, PM3_EIO, NULL, 0);
+        return PM3_EIO;
+    }
     // And put the FPGA in the appropriate mode
     FpgaWriteConfWord(FPGA_MAJOR_MODE_HF_READER | FPGA_HF_READER_SUBCARRIER_212_KHZ | FPGA_HF_READER_MODE_RECEIVE_AMPLITUDE);
 
@@ -209,6 +212,11 @@ int HfSimulateTkm(const uint8_t *uid, uint8_t modulation, uint32_t timeout) {
 
     LEDsoff();
 
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_HF)) {
+        reply_ng(CMD_HF_TEXKOM_SIMULATE, PM3_EIO, NULL, 0);
+        return PM3_EIO;
+    }
+
     uint8_t *data = BigBuf_calloc(256);
     if (data == NULL) {
         DbpString("Failed to allocate memory");
@@ -224,7 +232,6 @@ int HfSimulateTkm(const uint8_t *uid, uint8_t modulation, uint32_t timeout) {
     }
 
     LED_C_ON();
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
     SetAdcMuxFor(ADC_MUXSEL_HIPKD);
     FpgaWriteConfWord(FPGA_MAJOR_MODE_HF_SIMULATOR | FPGA_HF_SIMULATOR_MODULATE_212K);
     FpgaSetupSsc(FPGA_MAJOR_MODE_HF_SIMULATOR);

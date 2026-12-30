@@ -147,8 +147,7 @@ static bool extract_parities(uint64_t word, uint32_t *data) {
     return false;
 }
 
-void em4x50_setup_read(void) {
-    FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
+static void em4x50_configure_read(void) {
     FpgaWriteConfWord(FPGA_MAJOR_MODE_LF_ADC | FPGA_LF_ADC_READER_FIELD);
 
     StartTicks();
@@ -175,8 +174,23 @@ void em4x50_setup_read(void) {
     WDT_HIT();
 }
 
-void em4x50_setup_sim(void) {
-    FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
+bool em4x50_setup_read(void) {
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_LF)) {
+        return false;
+    }
+    em4x50_configure_read();
+    return true;
+}
+
+static bool em4x50_begin(uint16_t cmd) {
+    if (!em4x50_setup_read()) {
+        reply_ng(cmd, PM3_EIO, NULL, 0);
+        return false;
+    }
+    return true;
+}
+
+static void em4x50_configure_sim(void) {
     FpgaWriteConfWord(FPGA_MAJOR_MODE_LF_EDGE_DETECT);
     FpgaSendCommand(FPGA_CMD_SET_DIVISOR, LF_DIVISOR_125);
 
@@ -186,6 +200,14 @@ void em4x50_setup_sim(void) {
 
     // Watchdog hit
     WDT_HIT();
+}
+
+bool em4x50_setup_sim(void) {
+    if (!FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_LF)) {
+        return false;
+    }
+    em4x50_configure_sim();
+    return true;
 }
 
 // calculate signal properties (mean amplitudes) from measured data:
@@ -732,7 +754,7 @@ static bool brute(const em4x50_data_t *etd, uint32_t *pwd) {
 
 // login into EM4x50
 void em4x50_login(const uint32_t *password, bool ledcontrol) {
-    em4x50_setup_read();
+    if (!em4x50_begin(CMD_LF_EM4X50_LOGIN)) return;
 
     int status = PM3_EFAILED;
     if (ledcontrol) LED_C_ON();
@@ -754,7 +776,7 @@ void em4x50_login(const uint32_t *password, bool ledcontrol) {
 
 // invoke password search
 void em4x50_brute(const em4x50_data_t *etd, bool ledcontrol) {
-    em4x50_setup_read();
+    if (!em4x50_begin(CMD_LF_EM4X50_BRUTE)) return;
 
     bool bsuccess = false;
     int status = PM3_EFAILED;
@@ -778,6 +800,11 @@ void em4x50_brute(const em4x50_data_t *etd, bool ledcontrol) {
 
 // check passwords from dictionary content in flash memory
 void em4x50_chk(const char *filename, bool ledcontrol) {
+    // Decompression may reclaim BigBuf, so load before allocating the dictionary.
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_LF)) {
+        reply_ng(CMD_LF_EM4X50_CHK, PM3_EIO, NULL, 0);
+        return;
+    }
     int status = PM3_EFAILED;
     uint32_t pwd = 0x0;
 
@@ -807,7 +834,7 @@ void em4x50_chk(const char *filename, bool ledcontrol) {
     if (changed)
         rdv40_spiffs_lazy_unmount();
 
-    em4x50_setup_read();
+    em4x50_configure_read();
 
     // set g_High and g_Low
     if (ledcontrol) LED_C_ON();
@@ -971,7 +998,7 @@ void em4x50_read(const em4x50_data_t *etd, bool ledcontrol) {
     int status = PM3_EFAILED;
     uint32_t words[EM4X50_NO_WORDS] = {0x0};
 
-    em4x50_setup_read();
+    if (!em4x50_begin(CMD_LF_EM4X50_READ)) return;
     em4x50_set_deadline(EM4X50_T_REPLY_DEADLINE);
 
     // set g_High and g_Low
@@ -1002,7 +1029,7 @@ void em4x50_info(const em4x50_data_t *etd, bool ledcontrol) {
     int status = PM3_EFAILED;
     uint32_t words[EM4X50_NO_WORDS] = {0x0};
 
-    em4x50_setup_read();
+    if (!em4x50_begin(CMD_LF_EM4X50_INFO)) return;
     em4x50_set_deadline(EM4X50_T_REPLY_DEADLINE);
 
     if (ledcontrol) LED_C_ON();
@@ -1032,7 +1059,7 @@ void em4x50_reader(bool ledcontrol) {
     int now = 0;
     uint32_t words[EM4X50_NO_WORDS] = {0x0};
 
-    em4x50_setup_read();
+    if (!em4x50_begin(CMD_LF_EM4X50_READER)) return;
 
     if (ledcontrol) LED_C_ON();
     if (get_signalproperties() && find_em4x50_tag()) {
@@ -1149,7 +1176,7 @@ void em4x50_write(const em4x50_data_t *etd, bool ledcontrol) {
     int status = PM3_EFAILED;
     uint32_t words[EM4X50_NO_WORDS] = {0x0};
 
-    em4x50_setup_read();
+    if (!em4x50_begin(CMD_LF_EM4X50_WRITE)) return;
 
     if (ledcontrol) LED_C_ON();
     if (get_signalproperties() && find_em4x50_tag()) {
@@ -1213,7 +1240,7 @@ void em4x50_write(const em4x50_data_t *etd, bool ledcontrol) {
 void em4x50_writepwd(const em4x50_data_t *etd, bool ledcontrol) {
     int status = PM3_EFAILED;
 
-    em4x50_setup_read();
+    if (!em4x50_begin(CMD_LF_EM4X50_WRITEPWD)) return;
 
     if (ledcontrol) LED_C_ON();
     if (get_signalproperties() && find_em4x50_tag()) {
@@ -1915,6 +1942,11 @@ void em4x50_handle_commands(int *command, uint32_t *tag, bool ledcontrol) {
 // LED C -> reader command has been detected
 // LED D -> operations that require authentication are possible
 void em4x50_sim(const uint32_t *password, bool ledcontrol) {
+    // Preserve the uploaded tag when switching to the LF bitstream.
+    if (!FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_LF)) {
+        reply_ng(CMD_LF_EM4X50_SIM, PM3_EIO, NULL, 0);
+        return;
+    }
 
     int command = PM3_ENODATA;
 
@@ -1934,7 +1966,7 @@ void em4x50_sim(const uint32_t *password, bool ledcontrol) {
 
         // init
         if (ledcontrol) LEDsoff();
-        em4x50_setup_sim();
+        em4x50_configure_sim();
         g_Login = false;
         g_WritePasswordProcess = false;
 

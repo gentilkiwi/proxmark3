@@ -237,11 +237,12 @@ void lf_wait_periods(size_t periods) {
     lf_count_edge_periods_ex(periods, true, false);
 }
 
-void lf_init(lf_adc_init_mode_t init_mode, lf_adc_edge_mode_t edge_mode, bool ledcontrol) {
+bool lf_init(lf_adc_init_mode_t init_mode, lf_adc_edge_mode_t edge_mode, bool ledcontrol) {
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_LF)) {
+        return false;
+    }
     g_init_mode = init_mode;
     g_edge_mode = edge_mode;
-
-    FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
 
     sample_config *sc = getSamplingConfig();
     sc->decimation = 1;
@@ -294,6 +295,7 @@ void lf_init(lf_adc_init_mode_t init_mode, lf_adc_edge_mode_t edge_mode, bool le
     }
 
     lf_sample_mean();
+    return true;
 }
 
 void lf_finalize(bool ledcontrol) {

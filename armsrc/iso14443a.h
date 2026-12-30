@@ -158,9 +158,9 @@ RAMFUNC int ManchesterDecoding(uint8_t bit, uint16_t offset, uint32_t non_real_t
 RAMFUNC int ManchesterDecoding_Thinfilm(uint8_t bit, uint32_t non_real_time);
 
 int RAMFUNC SniffIso14443a(uint8_t param);
-void SimulateIso14443aTag(uint8_t tagType, uint16_t flags, uint8_t *useruid, uint8_t exitAfterNReads);
+bool SimulateIso14443aTag(uint8_t tagType, uint16_t flags, uint8_t *useruid, uint8_t exitAfterNReads);
 
-void SimulateIso14443aTagEx(uint8_t tagType, uint16_t flags, uint8_t *useruid, uint8_t exitAfterNReads,
+bool SimulateIso14443aTagEx(uint8_t tagType, uint16_t flags, uint8_t *useruid, uint8_t exitAfterNReads,
                             uint8_t *ats, size_t ats_len,
                             uint8_t *ulauth_1a1, uint8_t ulauth_1a1_len,
                             uint8_t *ulauth_1a2, uint8_t ulauth_1a2_len,
@@ -192,8 +192,13 @@ uint16_t ReaderReceive(uint8_t *receivedAnswer, uint16_t answer_maxlen, uint8_t 
 uint32_t iso14a_last_tx_end(void);
 uint32_t iso14a_last_rx_start(void);
 
-void iso14443a_setup(uint8_t fpga_minor_mode);
-void iso14443a_setup_ex(uint8_t fpga_minor_mode, uint16_t settle_ms);
+#define ISO14443A_DEFAULT_SETTLE_MS 50
+bool iso14443a_setup(uint8_t fpga_minor_mode);
+bool iso14443a_setup_ex(uint8_t fpga_minor_mode, uint16_t settle_ms);
+// Load before allocating in BigBuf, then use the resident image. Zero means no reply.
+bool iso14443a_prepare(uint16_t cmd);
+bool iso14443a_setup_loaded(uint8_t fpga_minor_mode, uint16_t settle_ms);
+bool iso14443a_start_tag(uint16_t cmd);
 int iso14_apdu(uint8_t *cmd, uint16_t cmd_len, bool send_chaining, void *data, uint16_t data_len, uint8_t *res);
 void iso14_get_retrans(uint32_t *retrans, uint32_t *lost);
 int iso14443a_select_card(uint8_t *uid_ptr, iso14a_card_select_t *p_card, uint32_t *cuid_ptr, bool anticollision, uint8_t num_cascades, bool no_rats);

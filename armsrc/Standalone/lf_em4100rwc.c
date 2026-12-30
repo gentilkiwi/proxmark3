@@ -139,7 +139,7 @@ static void SaveIDtoFlash(int addr, uint64_t id) {
 
 void RunMod(void) {
     StandAloneMode();
-    FpgaDownloadAndGo(FPGA_BITSTREAM_LF);
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_LF)) return;
     Dbprintf("[=] >>  LF EM4100 read/write/clone started  <<");
 
     int selected = 0;
@@ -182,7 +182,7 @@ void RunMod(void) {
                     state = 3;
                 } else if (button_pressed == BUTTON_SINGLE_CLICK) {
                     // Click - exit to select mode
-                    lf_em410x_watch(1, &em4100rwc_high[selected], &em4100rwc_low[selected], true);
+                    if (lf_em410x_watch(1, &em4100rwc_high[selected], &em4100rwc_low[selected], true) == PM3_EIO) goto out;
                     flash_leds(100, 5);
 #ifdef WITH_FLASH
                     SaveIDtoFlash(selected, em4100rwc_low[selected]);
@@ -218,16 +218,14 @@ void RunMod(void) {
                     state = 0;
                 } else if (button_pressed == BUTTON_SINGLE_CLICK) {
                     // Click - write ID to tag
-                    copy_em410x_to_t55xx(0
-                                         , LF_CLOCK
-                                         , (uint32_t)(em4100rwc_low[selected] >> 32)
-                                         , (uint32_t)(em4100rwc_low[selected] & 0xffffffff)
-                                         , true
-                                        );
+                    if (copy_em410x_to_t55xx(0, LF_CLOCK,
+                                             (uint32_t)(em4100rwc_low[selected] >> 32), (uint32_t)(em4100rwc_low[selected] & 0xffffffff), true) == PM3_EIO) goto out;
                     led_slot(selected);
                     state = 0; // Switch to select mode
                 }
                 break;
         }
     }
+out:
+    LEDsoff();
 }

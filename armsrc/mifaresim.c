@@ -497,7 +497,7 @@ bool MifareSimInit(uint16_t flags, uint8_t *uid, uint16_t atqa, uint8_t sak, tag
 *@param exitAfterNReads, exit simulation after n blocks have been read, 0 is infinite ...
 * (unless reader attack mode enabled then it runs util it gets enough nonces to recover all keys attempted)
 */
-void Mifare1ksim(uint16_t flags, uint8_t exitAfterNReads, uint8_t *uid, uint16_t atqa, uint8_t sak) {
+bool Mifare1ksim(uint16_t flags, uint8_t exitAfterNReads, uint8_t *uid, uint16_t atqa, uint8_t sak) {
     tag_response_info_t *responses;
     uint8_t cardSTATE = MFEMUL_NOFIELD;
     uint8_t uid_len = 0; // 4, 7, 10
@@ -550,13 +550,10 @@ void Mifare1ksim(uint16_t flags, uint8_t exitAfterNReads, uint8_t *uid, uint16_t
 
     const tUart14a *uart = GetUart14a();
 
-    //-----------------------------------------------------------------------------
-    // Note: we call FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_HF) here although the
-    // FPGA isn't needed yet. iso14443a_setup() below does it otherwise, and a
-    // bitstream download frees and clears BigBuf - which by then holds the
-    // Emulator Memory and the precompiled anticollision responses.
-    //-----------------------------------------------------------------------------
-    FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_HF);
+    // Load before building the anticollision responses in BigBuf.
+    if (!iso14443a_prepare(CMD_HF_MIFARE_SIMULATE)) {
+        return false;
+    }
 
     // free eventually allocated BigBuf memory but keep Emulator Memory
     BigBuf_free_keep_EM();
@@ -565,13 +562,15 @@ void Mifare1ksim(uint16_t flags, uint8_t exitAfterNReads, uint8_t *uid, uint16_t
     if (MifareSimInit(flags, uid, atqa, sak, &responses, &cuid, &uid_len, &rats, &rats_len) == false) {
         BigBuf_free_keep_EM();
         reply_ng(CMD_HF_MIFARE_SIMULATE, PM3_EINIT, NULL, 0);
-        return;
+        return false;
     }
 
     prepare_tag_modulation(&nt_response, sizeof(nt_modulation));
 
     // We need to listen to the high-frequency, peak-detected path.
-    iso14443a_setup(FPGA_HF_ISO14443A_TAGSIM_LISTEN);
+    if (!iso14443a_start_tag(CMD_HF_MIFARE_SIMULATE)) {
+        return false;
+    }
 
     set_tracing(true);
     LED_D_ON();
@@ -1527,4 +1526,5 @@ void Mifare1ksim(uint16_t flags, uint8_t exitAfterNReads, uint8_t *uid, uint16_t
     LEDsoff();
     set_tracing(false);
     BigBuf_free_keep_EM();
+    return true;
 }

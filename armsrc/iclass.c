@@ -72,8 +72,8 @@ uint8_t get_pagemap(const picopass_hdr_t *hdr) {
 // a `sniffer' for iClass communication
 // Both sides of communication!
 //=============================================================================
-void SniffIClass(uint8_t jam_search_len, uint8_t *jam_search_string) {
-    SniffIso15693(jam_search_len, jam_search_string, true);
+int SniffIClass(uint8_t jam_search_len, uint8_t *jam_search_string) {
+    return SniffIso15693(jam_search_len, jam_search_string, true);
 }
 
 static void rotateCSN(const uint8_t *original_csn, uint8_t *rotated_csn) {
@@ -149,11 +149,19 @@ static void reply_iclass_sim(uint16_t num_mac, const uint8_t *macs, uint16_t mac
     reply_ng(CMD_HF_ICLASS_SIMULATE, PM3_SUCCESS, respbuf, sizeof(iclass_sim_resp_t) + maclen);
 }
 
-void iclass_simulate(uint8_t sim_type, uint8_t num_csns, bool send_reply, bool trace, uint8_t *datain, uint8_t *dataout, uint16_t *dataoutlen) {
+bool iclass_simulate(uint8_t sim_type, uint8_t num_csns, bool send_reply, bool trace, uint8_t *datain, uint8_t *dataout, uint16_t *dataoutlen) {
 
     LEDsoff();
 
-    Iso15693InitTag();
+    if (!Iso15693InitTag()) {
+        if (dataoutlen) {
+            *dataoutlen = 0;
+        }
+        if (send_reply) {
+            reply_ng(CMD_HF_ICLASS_SIMULATE, PM3_EIO, NULL, 0);
+        }
+        return false;
+    }
 
     clear_trace();
 
@@ -294,6 +302,7 @@ out:
     FpgaResetBitstream();
     switch_off();
     BigBuf_free_keep_EM();
+    return true;
 }
 
 // PicoPass 2KS datasheet 3.1.1 (RA, Crypt), 3.1.3 (Key Access) and Fig. 37: may a READ give this block,
@@ -1807,6 +1816,17 @@ bool select_iclass_tag_and_page(picopass_hdr_t *hdr, bool use_credit_key, uint32
     return select_iclass_tag_ex(hdr, use_credit_key, eof_time, &result, shallow_mod, page);
 }
 
+static bool iclass_init_reader(uint16_t cmd, bool send_reply) {
+    if (Iso15693InitReader()) {
+        return true;
+    }
+    switch_off();
+    if (send_reply) {
+        reply_ng(cmd, PM3_EIO, NULL, 0);
+    }
+    return false;
+}
+
 // Reader iClass Anticollission
 // turn off afterwards
 void ReaderIClass(uint8_t *msg) {
@@ -1819,7 +1839,9 @@ void ReaderIClass(uint8_t *msg) {
     bool shallow_mod = (flags & FLAG_ICLASS_READER_SHALLOW_MOD);
 
     if ((flags & FLAG_ICLASS_READER_INIT) == FLAG_ICLASS_READER_INIT) {
-        Iso15693InitReader();
+        if (!iclass_init_reader(CMD_HF_ICLASS_READER, true)) {
+            return;
+        }
     }
 
     if ((flags & FLAG_ICLASS_READER_CLEARTRACE) == FLAG_ICLASS_READER_CLEARTRACE) {
@@ -1875,7 +1897,9 @@ void iClass_Raw(uint8_t *msg) {
     uint32_t start_time = 0, eof_time = 0;
 
     if (flags & 0x01) {                         // INIT: energize + select
-        Iso15693InitReader();
+        if (!iclass_init_reader(CMD_HF_ICLASS_RAW, true)) {
+            return;
+        }
         picopass_hdr_t hdr = {0};
         if (select_iclass_tag(&hdr, false, &eof_time, false) == false) {
             switch_off();
@@ -1997,7 +2021,9 @@ void iClass_Authentication_fast(iclass_chk_t *p) {
     // fresh start
     switch_off();
     SpinDelay(20);
-    Iso15693InitReader();
+    if (!iclass_init_reader(CMD_HF_ICLASS_CHKKEYS, true)) {
+        return;
+    }
 
     bool isOK = false;
     uint16_t i = 0;
@@ -2085,7 +2111,9 @@ void iClass_ReadBlock(uint8_t *msg) {
     uint8_t cmd_read[] = {ICLASS_CMD_READ_OR_IDENTIFY, payload->blockno, 0x00, 0x00};
     AddCrc(cmd_read + 1, 1);
 
-    Iso15693InitReader();
+    if (!iclass_init_reader(CMD_HF_ICLASS_READBL, payload->send_reply)) {
+        return;
+    }
 
     // select tag.
     uint32_t eof_time = 0;
@@ -2151,6 +2179,9 @@ void iClass_Dump(uint8_t *msg) {
     bool shallow_mod = req->shallow_mod;
     uint8_t page = cmd->page;
 
+    if (!iclass_init_reader(CMD_HF_ICLASS_DUMP, req->send_reply)) {
+        return;
+    }
     uint8_t *dataout = BigBuf_calloc(ICLASS_16KS_SIZE);
     if (dataout == NULL) {
         DbpString("Failed to allocate memory");
@@ -2162,7 +2193,6 @@ void iClass_Dump(uint8_t *msg) {
     }
     memset(dataout, 0xFF, ICLASS_16KS_SIZE);
 
-    Iso15693InitReader();
 
     // select tag and page
     uint32_t eof_time = 0;
@@ -2346,7 +2376,9 @@ void iClass_WriteBlock(uint8_t *msg) {
     uint8_t write[14] = { 0x80 | ICLASS_CMD_UPDATE, payload->req.blockno };
     uint8_t write_len = 14;
 
-    Iso15693InitReader();
+    if (!iclass_init_reader(CMD_HF_ICLASS_WRITEBL, payload->req.send_reply)) {
+        return;
+    }
 
     // select tag.
     uint32_t eof_time = 0;
@@ -2477,7 +2509,9 @@ void iclass_credit_epurse(iclass_credit_epurse_t *payload) {
 
     bool shallow_mod = payload->req.shallow_mod;
 
-    Iso15693InitReader();
+    if (!iclass_init_reader(CMD_HF_ICLASS_CREDIT_EPURSE, payload->req.send_reply)) {
+        return;
+    }
 
     // select tag.
     uint32_t eof_time = 0;
@@ -2706,11 +2740,12 @@ void iClass_TearBlock(iclass_tearblock_req_t *msg) {
     };
     memcpy(req.key, msg->req.key, PICOPASS_BLOCK_SIZE);
 
-    LED_A_ON();
-    Iso15693InitReader();
-
-    // save old debug log level
     int oldbg = g_dbglevel;
+    LED_A_ON();
+    if (!Iso15693InitReader()) {
+        isok = PM3_EIO;
+        goto out;
+    }
 
     // no debug logging please
     g_dbglevel = DBG_NONE;
@@ -2817,7 +2852,10 @@ void iClass_TearBlock(iclass_tearblock_req_t *msg) {
         // start reading block
 
         // reinit
-        Iso15693InitReader();
+        if (!Iso15693InitReader()) {
+            isok = PM3_EIO;
+            goto out;
+        }
 
         // select tag
         res = select_iclass_tag(&hdr, req.use_credit_key, &eof_time, req.shallow_mod);
@@ -2952,7 +2990,10 @@ void iClass_TearBlock(iclass_tearblock_req_t *msg) {
                     DbpString("");
                     DbpString("More OTP bits got set!!!");
 
-                    Iso15693InitReader();
+                    if (!Iso15693InitReader()) {
+                        isok = PM3_EIO;
+                        goto out;
+                    }
 
                     // select tag,   during which we read block1
                     res = select_iclass_tag(&hdr, req.use_credit_key, &eof_time, req.shallow_mod);
@@ -3061,7 +3102,9 @@ void iClass_Restore(iclass_restore_req_t *msg) {
     bool shallow_mod = msg->req.shallow_mod;
 
     LED_A_ON();
-    Iso15693InitReader();
+    if (!iclass_init_reader(CMD_HF_ICLASS_RESTORE, msg->req.send_reply)) {
+        return;
+    }
 
     uint16_t written = 0;
     uint32_t eof_time = 0;
@@ -3186,7 +3229,9 @@ void iClass_Recover(iclass_recover_req_t *msg) {
 
     while ((card_select == false) || (card_auth == false)) {
 
-        Iso15693InitReader(); //has to be at the top as it starts tracing
+        if (!iclass_init_reader(CMD_HF_ICLASS_RECOVER, true)) {
+            return;
+        }
         if (msg->debug == false) {
             set_tracing(false); //disable tracing to prevent crashes - set to true for debugging
         } else {
@@ -3255,7 +3300,9 @@ void iClass_Recover(iclass_recover_req_t *msg) {
 
         while ((card_select == false) || (card_auth == false)) {
 
-            Iso15693InitReader(); // has to be at the top as it starts tracing
+            if (!iclass_init_reader(CMD_HF_ICLASS_RECOVER, true)) {
+                return;
+            }
             set_tracing(false);   // disable tracing to prevent crashes - set to true for debugging
             // Step0 Card Select Routine
             eof_time = 0; // reset eof time

@@ -274,7 +274,10 @@ int sam_seos_get_pacs(PacketCommandNG *c) {
         iso14a_card_select_t card_a_info;
 
         // implicit StartSspClk() happens here
-        iso14443a_setup(FPGA_HF_ISO14443A_READER_MOD);
+        if (!iso14443a_setup(FPGA_HF_ISO14443A_READER_MOD)) {
+            res = PM3_EIO;
+            goto reply_error;
+        }
         if (iso14443a_select_card(NULL, &card_a_info, NULL, true, 0, false) == 0) {
             goto err;
         }
@@ -303,6 +306,7 @@ int sam_seos_get_pacs(PacketCommandNG *c) {
 
 err:
     res = PM3_ENOPACS;
+reply_error:
     reply_ng(CMD_HF_SAM_SEOS, res, NULL, 0);
     goto off;
 
@@ -310,7 +314,7 @@ out:
     sam_reply_pacs(CMD_HF_SAM_SEOS, extReply && (cmd_len == 0), sam_response, sam_response_len);
 
 off:
-    if (disconnectAfter) {
+    if (disconnectAfter || res == PM3_EIO) {
         switch_off();
     }
     set_tracing(false);

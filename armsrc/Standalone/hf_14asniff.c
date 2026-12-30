@@ -95,11 +95,8 @@ void RunMod(void) {
     StandAloneMode();
 
     Dbprintf(_YELLOW_("HF 14A SNIFF started"));
-#ifdef WITH_FLASH
-    rdv40_spiffs_lazy_mount();
-#endif
 
-    SniffIso14443a(0);
+    if (SniffIso14443a(0) != PM3_SUCCESS) return;
 
     Dbprintf("Stopped sniffing");
     SpinDelay(200);
@@ -110,6 +107,7 @@ void RunMod(void) {
     if (trace_len > 0)
         Dbprintf("[!] Trace length ( bytes ) = %u", trace_len);
 #else
+    rdv40_spiffs_lazy_mount();
     // Write stuff to spiffs logfile
     if (trace_len > 0) {
         Dbprintf("[!] Trace length ( bytes ) = %u", trace_len);

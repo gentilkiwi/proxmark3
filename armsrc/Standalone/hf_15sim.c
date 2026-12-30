@@ -64,11 +64,8 @@ void RunMod(void) {
     StandAloneMode();
 
     Dbprintf(_YELLOW_("HF 15693 SIM started"));
-#ifdef WITH_FLASH
-    rdv40_spiffs_lazy_mount();
-#endif
 
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF_15);
+    if (!FpgaDownloadAndGo(FPGA_BITSTREAM_HF_15)) return;
 
     iso15_tag_t *tag = (iso15_tag_t *) BigBuf_get_EM_addr();
     if (tag == NULL) {
@@ -100,6 +97,7 @@ void RunMod(void) {
         }
         start_time = 0;//eof_time;
         res = SendDataTag(cmd, 4, true, true, recv, sizeof(recv), start_time, ISO15693_READER_TIMEOUT, &eof_time, &recvLen);
+        if (res == PM3_EIO) goto out;
         if (res < 0)
             continue;
         if (recvLen < 10) { // error: recv too short
@@ -153,6 +151,7 @@ void RunMod(void) {
 
         start_time = eof_time;
         res = SendDataTag(cmd, 5, false, true, recv, sizeof(recv), start_time, ISO15693_READER_TIMEOUT, &eof_time, &recvLen);
+        if (res == PM3_EIO) goto out;
 
         if (res < 0) {
             SpinDelay(100);
@@ -187,7 +186,7 @@ void RunMod(void) {
     Dbprintf("Tag dumped");
     Dbprintf("Start simulation");
 
-    SimTagIso15693(NULL, 0);
+    if (!SimTagIso15693(NULL, 0)) goto out;
 
     Dbprintf("Simulation stopped");
     SpinDelay(200);
@@ -198,6 +197,7 @@ void RunMod(void) {
     if (trace_len > 0)
         Dbprintf("[!] Trace length ( bytes ) = %u", trace_len);
 #else
+    rdv40_spiffs_lazy_mount();
     // Write stuff to spiffs logfile
     if (trace_len > 0) {
         Dbprintf("[!] Trace length ( bytes ) = %u", trace_len);
@@ -229,6 +229,7 @@ void RunMod(void) {
 #endif
 
     Dbprintf("-=[ exit ]=-");
-    LEDsoff();
     DownloadTraceInstructions();
+out:
+    LEDsoff();
 }

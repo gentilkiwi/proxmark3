@@ -37,7 +37,7 @@
 
 // Initialize FPGA and timer for Hitag operations
 // A short settle after an FPGA mode change.  Deliberately a plain busy loop:
-// hitag_setup_fpga() calls StopTicks() first, so WaitMS()/SpinDelay() have no
+// hitag_configure_fpga() calls StopTicks() first, so WaitMS()/SpinDelay() have no
 // timebase there and simply hang - that wedged the device hard enough to need a
 // replug.  Roughly a few milliseconds at 48 MHz, which is all the FPGA needs.
 // HITAG_RX_IDLE_GUARD now lives in hitag_common.h - SniffHitag2() needs it too.
@@ -103,13 +103,17 @@ uint8_t hitag_autotune_threshold(void) {
     return chosen;
 }
 
-void hitag_setup_fpga(uint16_t conf, uint8_t threshold, bool ledcontrol) {
-    StopTicks();
+bool hitag_load_fpga(uint16_t cmd) {
+    // Preserve the emulator memory populated by lf hitag eload.
+    if (!FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_LF)) {
+        if (cmd) reply_ng(cmd, PM3_EIO, NULL, 0);
+        return false;
+    }
+    return true;
+}
 
-    // the EM-preserving variant: the plain FpgaDownloadAndGo() wipes all of
-    // BigBuf, emulator memory included, whenever the LF bitstream is not
-    // already cached, which would discard what `lf hitag eload` just wrote
-    FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_LF);
+void hitag_configure_fpga(uint16_t conf, uint8_t threshold, bool ledcontrol) {
+    StopTicks();
 
     // Clean up trace and prepare it for storing frames
     set_tracing(true);
@@ -136,7 +140,7 @@ void hitag_setup_fpga(uint16_t conf, uint8_t threshold, bool ledcontrol) {
     // command that goes through lf_init() (`lf read`) fixed it until the next boot,
     // which is what made it look like the device needed reflashing.  reader_field
     // is false here: this is a tag simulator, it must not energise the coil.
-    LFSetupFPGAForADC(LF_DIVISOR_125, false);
+    LFConfigureADC(LF_DIVISOR_125, false);
     hitag_settle();
 
     FpgaSendCommand(FPGA_CMD_SET_DIVISOR, LF_DIVISOR_125);  //125kHz

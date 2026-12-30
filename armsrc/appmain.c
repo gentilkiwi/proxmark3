@@ -1681,10 +1681,10 @@ static void PacketReceived(PacketCommandNG *packet) {
             break;
         }
         case CMD_SET_FPGAMODE: {
-            uint8_t mode = packet->data.asBytes[0];
+            uint8_t mode = packet->length == 1 ? packet->data.asBytes[0] : FPGA_BITSTREAM_UNKNOWN;
             if (mode >= FPGA_BITSTREAM_MIN && mode <= FPGA_BITSTREAM_MAX) {
-                FpgaDownloadAndGo(mode);
-                reply_ng(CMD_SET_FPGAMODE, PM3_SUCCESS, NULL, 0);
+                bool ready = FpgaDownloadAndGo(mode);
+                reply_ng(CMD_SET_FPGAMODE, ready ? PM3_SUCCESS : PM3_EIO, NULL, 0);
             } else {
                 reply_ng(CMD_SET_FPGAMODE, PM3_EINVARG, NULL, 0);
             }

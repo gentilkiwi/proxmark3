@@ -24,8 +24,9 @@
 
 int FpgaGetCurrent(void);
 const char *FpgaGetCurrentVersionString(void);
-void FpgaDownloadAndGo(int bitstream_target);
-void FpgaDownloadAndGo_keep_EM(int bitstream_target);
+// True if the requested image is ready, including a cache hit.
+bool FpgaDownloadAndGo(int bitstream_target);
+bool FpgaDownloadAndGo_keep_EM(int bitstream_target);
 void FpgaResetBitstream(void);
 // void FpgaGatherVersion(int bitstream_target, char *dst, int len);
 
